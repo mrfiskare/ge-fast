@@ -60,6 +60,22 @@ repository. Repeat with `fps60` or `grid16`, and with an independent checkout of
 iterations, and reports p50/p95/p99 over 101 samples. The callback counts are **not** GXM draw
 counts. The cube scenes match the size class of the live benchmarks, not their rendered workload.
 
+For visual triage, `python tools/check_cubes.py FRAMES.rgb --cubes 16` flags
+blank GE frames and background at cube centres in packed RGB24 readbacks.
+Exclude the CPU-gradient phase before using it. To probe the original PSP
+framebuffer instead, build the separate diagnostic EBOOT with the PSP SDK:
+
+```sh
+mkdir -p target/psp-cube-probe
+make -C target/psp-cube-probe -f ../../tools/psp-cube-probe.mk
+```
+
+Run the diagnostic EBOOT with the `fps60` scene through the authorized bench
+transport. It writes `cube-mask.dat` in the scene directory: 360 little-endian
+32-bit records in animation-phase order, with low 16 bits marking empty centres
+and bit 16 marking a black corner. This samples PSP VRAM at submission, not
+Vita presentation. Do not use this EBOOT for timing measurements.
+
 ## Acceptance criteria
 
 - Small, production-ready optimizations come with before/after data and no correctness regressions.

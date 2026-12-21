@@ -5,6 +5,7 @@
 /out/
 **/*.rs.bk
 /.cargo-home/
+__pycache__/
 
 # Generated Vita/PSP binaries (built, never committed)
 *.vpk
