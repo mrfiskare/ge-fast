@@ -4,8 +4,8 @@
 
 A workbench of small, measured, independently reviewable optimizations to ge-gxm's command decoding, vertex processing, state handling and GXM submission, without a competing renderer.
 
-**Status: Planned · scaffold only.** This repository currently holds documentation and an implementation
-prompt. No code, tests, CI or releases exist yet.
+**Status: M3 candidate.** The host workbench replays generated workloads against a selected `ge-gxm`
+revision. Production renderer changes live upstream in `ge-gxm`.
 
 ## Purpose
 
@@ -35,7 +35,7 @@ The ecosystem draws PSP games at the Vita's native 960×544 with GXM, alongside 
 | [adrenaline-native-res](https://github.com/mrfiskare/adrenaline-native-res) | Integration fork of NativeRes; the final product | Fork · integration planned |
 | [ge-capture](https://github.com/mrfiskare/ge-capture) | Low-overhead, faithful live GE capture and transport | Planned · scaffold only |
 | [ge-cache](https://github.com/mrfiskare/ge-cache) | Graphics resource reuse and invalidation | Planned · scaffold only |
-| **ge-fast** (this repository) | Measured performance patches for ge-gxm | Planned · scaffold only |
+| **ge-fast** (this repository) | Measured performance patches for ge-gxm | Host replay workbench |
 | [ge-present](https://github.com/mrfiskare/ge-present) | Nonblocking frame delivery and pacing | Planned · scaffold only |
 | [ge-vita-companion](https://github.com/mrfiskare/ge-vita-companion) | Optional access to a physical Vita for hardware checks | In development |
 
@@ -43,9 +43,22 @@ Development order: ge-gxm completion → ge-bench → adrenaline-native-res inte
 
 ## Build and test
 
-Nothing is implemented yet. The implementation session will add patches against a pinned ge-gxm
-revision, a std-only benchmark driver and host tests runnable with `cargo test`. Until then there is
-nothing to build.
+Run `cargo test --workspace` for the synthetic workload checks. To time the actual GE frontend on
+Linux/WSL, build the selected sibling revision with its pinned nightly and link the runner:
+
+```sh
+(cd ../ge-gxm && CARGO_TARGET_DIR=build/rust cargo +nightly-2026-10-01 build --locked --release)
+cargo run --release --bin ge-fast-workload -- heavy target/heavy.ram
+cc -O2 -Wall -Wextra -Werror -I../ge-gxm/include tools/frontend.c \
+  ../ge-gxm/build/rust/release/libgefront.a -lm -o target/frontend
+target/frontend target/heavy.ram
+```
+
+The sibling's `.deps/nativeres` must first be provisioned by `sh tools/build.sh host` in that
+repository. Repeat with `fps60` or `grid16`, and with an independent checkout of the baseline
+`ge-gxm` revision. Each run resets GE state outside the timed interval, discards five warmup
+iterations, and reports p50/p95/p99 over 101 samples. The callback counts are **not** GXM draw
+counts. The cube scenes match the size class of the live benchmarks, not their rendered workload.
 
 ## Acceptance criteria
 

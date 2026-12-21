@@ -1,0 +1,13 @@
+[package]
+name = "ge-fast"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Benchmarks, profiling, and equivalence tests for ge-gxm optimizations."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ge-fast-workload"
+path = "src/bin/bench.rs"
