@@ -1,12 +1,12 @@
 Keep what is known to be a buffer's, and look for more rows when primitives keep missing it
 
-Replaces the version in 5ffa082. Applies to ge-gxm 157be14 after front-end-reuse.patch.
+Replaces the version in 67d12bb. Applies to ge-gxm 157be14 after front-end-reuse.patch.
 ---
 diff --git a/src/vram.rs b/src/vram.rs
-index 74c0f31..e58f2b3 100644
+index 74c0f31..de1c4c5 100644
 --- a/src/vram.rs
 +++ b/src/vram.rs
-@@ -87,6 +87,41 @@ pub(crate) type Rect = [u32;4];
+@@ -87,6 +87,45 @@ pub(crate) type Rect = [u32;4];
  fn holds(outer: &Rect, inner: &Rect) -> bool {
      inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
  }
@@ -29,15 +29,19 @@ index 74c0f31..e58f2b3 100644
 +impl Known {
 +    const NONE: Self = Self { epoch: 0, part: [0;4], missed: 0 };
 +    fn holds(&self, epoch: u32, rect: &Rect) -> bool { self.epoch == epoch && holds(&self.part, rect) }
-+    /// Remembers this part too. After the first time, the second, the fourth
-+    /// and so on, all the rows around it that `settled` finds to be the
-+    /// buffer's from `left` to `right` as well: a scene's primitives are all
-+    /// over the screen, and looking at each one's rows costs more.
-+    fn learn(&mut self, epoch: u32, rect: &Rect, (left, right, height): (u32,u32,u32), settled: impl Fn(u32,u32,u32) -> bool) {
++    /// Remembers this part too. After the second time, the fourth, the
++    /// eighth and so on, all the rows around it that `settled` finds to be the
++    /// buffer's as well: a scene's primitives are all over the screen, and
++    /// looking at each one's rows costs more. The columns are those from
++    /// `left` to `right` that the part's first row has: a game draws 480 of
++    /// the 512 a buffer is wide.
++    fn learn(&mut self, epoch: u32, rect: &Rect, (mut left, mut right, height): (u32,u32,u32), settled: impl Fn(u32,u32,u32) -> bool) {
 +        if self.epoch != epoch { *self = Self { epoch, part: *rect, missed: 0 }; }
 +        else { self.part = joined(&self.part, rect); }
 +        self.missed += 1;
-+        if !self.missed.is_power_of_two() || holds(&self.part, &[left,0,right,height]) { return }
++        if self.missed < 2 || !self.missed.is_power_of_two() || holds(&self.part, &[left,0,right,height]) { return }
++        while right > rect[2] && !settled(rect[1], rect[0], right) { right = ((right-1) & !15).max(rect[2]); }
++        while left < rect[0] && !settled(rect[1], left, rect[2]) { left = (left+16).min(rect[0]); }
 +        let row = |y: u32| settled(y, left, right);
 +        if !(rect[1]..rect[3]).all(row) { return }
 +        let top = (0..rect[1]).rev().take_while(|&y| row(y)).last().unwrap_or(rect[1]);
@@ -48,7 +52,7 @@ index 74c0f31..e58f2b3 100644
  
  #[derive(Clone,Copy)]
  struct Held {
-@@ -95,12 +130,12 @@ struct Held {
+@@ -95,12 +134,12 @@ struct Held {
      wanted: u32,
      /// The part known to be this buffer's, drawn into (0) or sampled (1), for
      /// as long as the map stays at that epoch.
@@ -63,7 +67,7 @@ index 74c0f31..e58f2b3 100644
  }
  
  /// A depth buffer followed in guest memory: its entries in `sunk` are `i + 1`
-@@ -116,10 +151,10 @@ struct Deep {
+@@ -116,10 +155,10 @@ struct Deep {
      height: u32,
      /// The part known to be this buffer's, written (0) or read (1), for as
      /// long as the map stays at that epoch.
@@ -76,7 +80,7 @@ index 74c0f31..e58f2b3 100644
  }
  /// Depth dimensions allocated for a surface, matching `surfaces.c`.
  fn depth_size(want: &Surface) -> (u32, u32) {
-@@ -484,8 +519,8 @@ impl Vram {
+@@ -484,8 +523,8 @@ impl Vram {
          (deep.surface, deep.wanted) = (*target, self.clock);
          deep.width = deep.width.max(dw);
          deep.height = deep.height.max(dh);
@@ -87,7 +91,7 @@ index 74c0f31..e58f2b3 100644
          let mine = index as u8 + 1;
          let (base, pitch) = (target.depth & (VRAM-1), target.depth_stride*2);
          let mut dirty_depths = 0u8;
-@@ -551,11 +586,15 @@ impl Vram {
+@@ -551,11 +590,15 @@ impl Vram {
              }
          }
          if bumped { self.epoch = self.epoch.wrapping_add(1); }
@@ -108,7 +112,7 @@ index 74c0f31..e58f2b3 100644
          if first_row != u32::MAX {
              self.load_depth(host, target, layout, &missing, first_row, last_row, cols)?;
          }
-@@ -791,7 +830,7 @@ impl Vram {
+@@ -791,7 +834,7 @@ impl Vram {
                  let rect = [column, row, (column+width).min(s.stride), (row+height).min(s.height)];
                  // One that holds nothing of it any more is only in the way.
                  let mine = i as u8+1;
@@ -117,7 +121,7 @@ index 74c0f31..e58f2b3 100644
                  (known || self.spans(s, &rect).any(|r| self.owner[r].iter().any(|o| o & !NEWER == mine))).then_some((i,row,column))
              })
              .max_by_key(|&(i,..)| self.held[i].wanted.wrapping_sub(self.clock.wrapping_add(1)))
-@@ -811,8 +850,8 @@ impl Vram {
+@@ -811,8 +854,8 @@ impl Vram {
          let s = self.held[index].surface;
          let rect = [rect[0].min(s.stride), rect[1].min(s.height), rect[2].min(s.stride), rect[3].min(s.height)];
          if rect[0] >= rect[2] || rect[1] >= rect[3] { return Ok(()) }
@@ -128,7 +132,7 @@ index 74c0f31..e58f2b3 100644
          let mine = index as u8+1;
          let mut missing = [0u32;BLOCKS/32];
          let (mut first, mut last) = (usize::MAX, 0);
-@@ -840,11 +879,15 @@ impl Vram {
+@@ -840,11 +883,15 @@ impl Vram {
              }
          }
          if bumped { self.epoch = self.epoch.wrapping_add(1); }
