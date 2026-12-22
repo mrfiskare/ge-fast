@@ -1,0 +1,31 @@
+From 71e7f06112d41b92a5b61705bcc95401e58d47fd Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 04:34:03 +0000
+Subject: [PATCH] Give the quick programs the order their numbers mean
+
+Textured draws without tests ran the program without a texture, and came out
+white.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PY6CdfBNk2cAJL3Gn5uum2
+---
+ src/gxm.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/gxm.c b/src/gxm.c
+index d12cc3e..db83bf7 100644
+--- a/src/gxm.c
++++ b/src/gxm.c
+@@ -294,7 +294,8 @@ int ge_gxm_create(GeGxm **out, SceGxmContext *context, SceGxmShaderPatcher *patc
+         (const SceGxmProgram *)pixel_fast_lin_depth_batched_f};
+     programs[22] = (const SceGxmProgram *)pixel_quick_plain_f;
+     programs[23] = (const SceGxmProgram *)pixel_quick_textured_f;
+-    static const unsigned char *const quick[] = {quick_plain_f, quick_plain_tested_f, quick_textured_f, quick_textured_tested_f};
++    /* By Quick.program: 1 textured, 2 tested. */
++    static const unsigned char *const quick[] = {quick_plain_f, quick_textured_f, quick_plain_tested_f, quick_textured_tested_f};
+     for (unsigned i = 0; i < 4; ++i) programs[QUICK_IDS+i] = (const SceGxmProgram *)quick[i];
+     int rc;
+     /* A scene's notification has to lie in the region GXM sets aside for
+-- 
+2.43.0
+
