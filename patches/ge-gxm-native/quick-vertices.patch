@@ -1,9 +1,9 @@
-Work vertices out in plain floats in the quick mode
+Work bones, lights and fog out in plain floats in the quick mode
 
-Applies to ge-gxm 59cebba after bulk-vertices.patch.
+Replaces the version in 27bba91: positions stay exact. Applies to ge-gxm 59cebba after bulk-vertices.patch.
 ---
 diff --git a/src/ge.rs b/src/ge.rs
-index ed6df1c..0aec0cb 100644
+index ed6df1c..ffa5ca1 100644
 --- a/src/ge.rs
 +++ b/src/ge.rs
 @@ -1,6 +1,6 @@
@@ -58,38 +58,19 @@ index ed6df1c..0aec0cb 100644
              p.position = v.position;
              p.texcoord = v.texcoord;
              p.color = v.color.unwrap_or(ge.material_color()).to_le_bytes();
-@@ -1843,6 +1845,10 @@ impl Visitor<'_> {
+@@ -1843,6 +1845,11 @@ impl Visitor<'_> {
          let depth_range = !through && (minz > 0 || maxz < 65535);
          // The quick programs shade every pixel's own colour and fog too.
          let quick = self.quick && !clear;
-+        // And vertices are worked out in the console's own floats, those of a
-+        // clear too: what lies on one place in two draws stays on one place.
-+        // Numbers that are none go the GE's way.
++        // Bones, lights, fog and texture coordinates are worked out in the
++        // console's own floats, or the GE's way for numbers that are none.
++        // Not where a vertex is: games put surfaces exactly on the planes of
++        // the view and on one another, and a hair beside it they are gone.
 +        let floats = self.quick;
          let generic = generic || second || cut || quick || (3..=5).contains(&prim) && ((!clear && deep) || depth_range);
          let weight_count = if f.has_weights() { f.weight_count() as usize } else { 0 };
          let matrix = if transformed {
-@@ -1881,14 +1887,17 @@ impl Visitor<'_> {
-             if !w24.is_finite() || w24.abs() < f32::MIN_POSITIVE || ((w24.to_bits() >> 23) & 0xff) >= 253 {
-                 return (Vertex { z: -1.0, ..Vertex::default() }, 0.0);
-             }
--            let r = recip_fast(w24);
-+            let r = if floats { 1.0/c.w } else { recip_fast(w24) };
-             let component = |coord: f32, axis: usize| {
-                 if !coord.is_finite() { return None; }
-                 let ndc = product_to_f24_fast(ge_math::truncate24(coord), r);
-                 let v = ge_math::add(product_to_f24_fast(ndc, vp_scale[axis]), vp_center[axis]);
-                 v.is_finite().then_some(v)
-             };
--            let lanes = vp_lanes.as_ref().and_then(|viewport| viewport.screen([c.x, c.y, c.z], r));
-+            let quick_at = |axis: usize, v: f32| v*r*vp_scale[axis] + vp_center[axis];
-+            let quick_at = [quick_at(0, c.x), quick_at(1, c.y), quick_at(2, c.z)];
-+            let lanes = if floats && quick_at.iter().all(|v| v.is_finite()) { Some(quick_at) } else { None };
-+            let lanes = if lanes.is_some() { lanes } else { vp_lanes.as_ref().and_then(|viewport| viewport.screen([c.x, c.y, c.z], r)) };
-             let [vx, vy, vz] = if let Some(at) = lanes { at } else {
-                 let (Some(vx), Some(vy), Some(vz)) = (component(c.x, 0), component(c.y, 1), component(c.z, 2)) else {
-                     return (Vertex { z: -1.0, ..Vertex::default() }, 0.0);
-@@ -2380,14 +2389,14 @@ impl Visitor<'_> {
+@@ -2380,14 +2387,14 @@ impl Visitor<'_> {
                      _ => match fetch_from_bytes(f, &v_layout, s, v_pos_scale, v_uv_scale, through) {
                          Some(fetched) if weight_count == 0 => fetched,
                          Some(fetched) => match weights_from_bytes(f, s, weight_count) {
@@ -108,7 +89,7 @@ index ed6df1c..0aec0cb 100644
              })
          };
          let get_into = |mem: &mut _, i: u32, out: &mut Node| -> Result<(), i32> {
-@@ -2411,7 +2420,8 @@ impl Visitor<'_> {
+@@ -2411,7 +2418,8 @@ impl Visitor<'_> {
                  let normal = if normal==[0.0;3] && !generated_normals { [carried.zero_normal;3] } else { normal };
                  let (color, specular) = if lit_enabled {
                      let light = lighting.ok_or(-2)?;
@@ -118,7 +99,7 @@ index ed6df1c..0aec0cb 100644
                  } else { (color, 0) };
                  clip.color = color;
                  clip.fog = 1.0;
-@@ -2422,6 +2432,8 @@ impl Visitor<'_> {
+@@ -2422,6 +2430,8 @@ impl Visitor<'_> {
                      if uv_identity {
                          let norm = |v: f32| { let t = ge_math::truncate24(v); if t == 0.0 { 0.0 } else { t } };
                          [clip.u, clip.v] = [norm(texcoord[0]), norm(texcoord[1])];
@@ -127,7 +108,7 @@ index ed6df1c..0aec0cb 100644
                      } else {
                          let scaled = |v: f32, axis: usize| ge_math::truncate24(ge_math::add(
                              product_to_f24_fast(ge_math::truncate24(v), uv_scale[axis]),
-@@ -2448,17 +2460,18 @@ impl Visitor<'_> {
+@@ -2448,7 +2458,7 @@ impl Visitor<'_> {
                          texgen_q = if projective { q } else { 1.0 };
                          [s, t]
                      } else {
@@ -136,9 +117,7 @@ index ed6df1c..0aec0cb 100644
                      };
                      [clip.u, clip.v] = generated;
                  }
--                [clip.x, clip.y, clip.z, clip.w] = match unpacked_matrix.as_ref().and_then(|m| m.clip(model)) {
-+                [clip.x, clip.y, clip.z, clip.w] = match if floats { gesimd::quick_clip(matrix, model) } else { None }.or_else(|| unpacked_matrix.as_ref()?.clip(model)) {
-                     Some(clip) => clip,
+@@ -2457,8 +2467,9 @@ impl Visitor<'_> {
                      None => core::array::from_fn(|c| clip_component_fast(model, matrix, c)),
                  };
                  if let Some(view_z) = view_z {
@@ -150,7 +129,7 @@ index ed6df1c..0aec0cb 100644
                  }
                  out.c = geclip::Corner { v: clip, q: texgen_q, specular };
                  out.outside = out.c.outside();
-@@ -6537,7 +6550,7 @@ mod tests {
+@@ -6537,7 +6548,7 @@ mod tests {
              let got = fetch_from_bytes(f, &layout, &bytes[..stride], f.position_scale(), f.texcoord_scale(), f.is_through()).expect("decode");
              ge.vertex_address = 0x0800_4000;
              let mut mem = SliceMem(&bytes);
@@ -519,7 +498,7 @@ index a64447a..4a8c060 100644
 +    }
 +}
 diff --git a/src/gesimd.rs b/src/gesimd.rs
-index faaf558..a2ac9dc 100644
+index faaf558..720f059 100644
 --- a/src/gesimd.rs
 +++ b/src/gesimd.rs
 @@ -7,7 +7,7 @@
@@ -531,7 +510,7 @@ index faaf558..a2ac9dc 100644
  
  /// The exponent of no term: far below any other's.
  const NONE: i32 = -100_000;
-@@ -162,6 +162,35 @@ pub fn skin(bones: &[f32; 96], weights: &[f32], position: [f32; 3], normal: Opti
+@@ -162,6 +162,27 @@ pub fn skin(bones: &[f32; 96], weights: &[f32], position: [f32; 3], normal: Opti
      Some((out(moved), normal.map(|_| out(turned))))
  }
  
@@ -556,25 +535,17 @@ index faaf558..a2ac9dc 100644
 +    Some((three(at), facing.map(three)))
 +}
 +
-+/// `Matrix::clip` in the console's own floats, as `quick_skin`.
-+#[inline(always)]
-+pub fn quick_clip(m: &[f32; 16], v: [f32; 3]) -> Option<[f32; 4]> {
-+    let row = |k: usize| f32x4::from_slice(&m[4*k..4*k + 4]);
-+    let out = row(0)*f32x4::splat(v[0]) + row(1)*f32x4::splat(v[1]) + row(2)*f32x4::splat(v[2]) + row(3);
-+    (out - out).simd_eq(f32x4::splat(0.0)).all().then(|| out.to_array())
-+}
-+
  /// A viewport's scale and centre, for x, y and z.
  #[derive(Clone, Copy)]
  pub struct Viewport { scale: u32x4, scale_exponent: u32x4, centre: u32x4, centre_exponent: u32x4 }
-@@ -235,6 +264,30 @@ mod tests {
+@@ -235,6 +256,26 @@ mod tests {
          fn float24(&mut self) -> f32 { ge_math::truncate24(self.float()) }
      }
  
 +    /// The quick mode's floats give the GE's numbers but for its rounding,
 +    /// which cuts each step to 16 bits.
 +    #[test]
-+    fn quick_vertices_are_close_to_the_ge_s() {
++    fn quick_bones_are_close_to_the_ge_s() {
 +        let mut r = Random(7);
 +        let mut some = |size: f32| ge_math::truncate24(((r.next() >> 8) as f32 / (1 << 23) as f32 - 1.0) * size);
 +        for _ in 0..20_000 {
@@ -587,11 +558,7 @@ index faaf558..a2ac9dc 100644
 +                assert!((exact.0[i] - quick.0[i]).abs() < 0.5, "{exact:?} {quick:?}");
 +                assert!((exact.1.unwrap()[i] - quick.1.unwrap()[i]).abs() < 0.01, "{exact:?} {quick:?}");
 +            }
-+            let m: [f32; 16] = core::array::from_fn(|i| some(if i < 12 { 2.0 } else { 50.0 }));
-+            let (exact, quick) = (Matrix::of(&m).unwrap().clip(position).unwrap(), quick_clip(&m, position).unwrap());
-+            for i in 0..4 { assert!((exact[i] - quick[i]).abs() < 0.05, "{exact:?} {quick:?}"); }
 +        }
-+        assert!(quick_clip(&[1.0; 16], [f32::NAN, 0.0, 0.0]).is_none());
 +        assert!(quick_skin(&[f32::INFINITY; 96], &[1.0], [1.0; 3], None).is_none());
 +    }
 +
