@@ -1,0 +1,158 @@
+From d8466b0fd6e17c69f937c5d5032b429e94b15f0f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 02:59:16 +0000
+Subject: [PATCH 5/5] Keep quick coordinates precise and drawn buffers
+ unrepeated
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PY6CdfBNk2cAJL3Gn5uum2
+---
+ shaders/quick_f.cg                 | 20 +++++++++++---------
+ shaders/quick_plain_f.cg           |  1 +
+ shaders/quick_plain_tested_f.cg    |  1 +
+ shaders/quick_textured_f.cg        |  1 +
+ shaders/quick_textured_tested_f.cg |  1 +
+ src/gxm.c                          | 17 ++++++++++++-----
+ 6 files changed, 27 insertions(+), 14 deletions(-)
+
+diff --git a/shaders/quick_f.cg b/shaders/quick_f.cg
+index e9bdb53..17d0f36 100644
+--- a/shaders/quick_f.cg
++++ b/shaders/quick_f.cg
+@@ -2,10 +2,12 @@
+ // A draw at the screen's own resolution rather than the GE's: the texture is
+ // sampled at every pixel by the sampler's own filter, and GXM blends. Colours
+ // may come out a level or two off. gxm.c quick_state() says what it draws.
++// Texture coordinates and positions need the precise option, without which they
++// arrive as fp16; the colours do without.
+ // TEXTURED is whether there is a texture, TESTED whether fragments are dropped.
+-float4 main(
+-    float2 uv:TEXCOORD0, float4 color:TEXCOORD1, float3 fog:TEXCOORD2,
+-    float2 pixelPos:TEXCOORD3, float3 specular:TEXCOORD4,
++half4 main(
++    float2 uv:TEXCOORD0, half4 color:TEXCOORD1, float3 fog:TEXCOORD2,
++    float2 pixelPos:TEXCOORD3, half3 specular:TEXCOORD4,
+     uniform sampler2D tex:TEXUNIT0,
+     // How much of the texture the sampler has (xy), and what the texture
+     // function multiplies the colour by.
+@@ -23,17 +25,17 @@ float4 main(
+ #if TESTED
+     if (any(pixelPos<scissor.xy) || any(pixelPos>=scissor.zw+1)) discard;
+ #endif
+-    float4 c=max(color,least);
++    half4 c=max(color,(half4)least);
+ #if TEXTURED
+-    float4 t=tex2D<float4>(tex,uv/fog.z*part.xy);
+-    t.a=max(t.a,alpha.x);
++    half4 t=tex2D<half4>(tex,uv/fog.z*part.xy);
++    t.a=max(t.a,(half)alpha.x);
+     c*=t;
+ #endif
+-    c.rgb=saturate((c.rgb+specular)*part.z);
+-    c.rgb=lerp(fogColor.rgb,c.rgb,max(saturate(fog.x),fogColor.w));
++    c.rgb=saturate((c.rgb+specular)*(half)part.z);
++    c.rgb=lerp((half3)fogColor.rgb,c.rgb,(half)max(saturate(fog.x),fogColor.w));
+ #if TESTED
+     float a=floor(c.a*255+0.5);
+     if ((a-test.x)*(test.y-a)*test.z<0) discard;
+ #endif
+-    return float4(c.rgb*fixedSource.rgb,c.a*alpha.y+alpha.z);
++    return half4(c.rgb*(half3)fixedSource.rgb,c.a*(half)alpha.y+(half)alpha.z);
+ }
+diff --git a/shaders/quick_plain_f.cg b/shaders/quick_plain_f.cg
+index d81741d..2c234c5 100644
+--- a/shaders/quick_plain_f.cg
++++ b/shaders/quick_plain_f.cg
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
++// shacc: precise
+ #define TEXTURED 0
+ #define TESTED 0
+ #include "quick_f.cg"
+diff --git a/shaders/quick_plain_tested_f.cg b/shaders/quick_plain_tested_f.cg
+index 63b40e3..b8df6fe 100644
+--- a/shaders/quick_plain_tested_f.cg
++++ b/shaders/quick_plain_tested_f.cg
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
++// shacc: precise
+ #define TEXTURED 0
+ #define TESTED 1
+ #include "quick_f.cg"
+diff --git a/shaders/quick_textured_f.cg b/shaders/quick_textured_f.cg
+index 774b31a..2d48a0b 100644
+--- a/shaders/quick_textured_f.cg
++++ b/shaders/quick_textured_f.cg
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
++// shacc: precise
+ #define TEXTURED 1
+ #define TESTED 0
+ #include "quick_f.cg"
+diff --git a/shaders/quick_textured_tested_f.cg b/shaders/quick_textured_tested_f.cg
+index 421603b..463b576 100644
+--- a/shaders/quick_textured_tested_f.cg
++++ b/shaders/quick_textured_tested_f.cg
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
++// shacc: precise
+ #define TEXTURED 1
+ #define TESTED 1
+ #include "quick_f.cg"
+diff --git a/src/gxm.c b/src/gxm.c
+index 8edcae7..1ec9f1f 100644
+--- a/src/gxm.c
++++ b/src/gxm.c
+@@ -1140,7 +1140,7 @@ static unsigned simple_program(const GeRaster *r, unsigned writes_depth) {
+ /* How a quick program draws this: its uniforms, which program (1 textured, 2
+  * tested), and how GXM blends what it returns. 0 if none can. */
+ typedef struct { float uniforms[QUICK_UNIFORMS][4]; unsigned program, linear, height; SceGxmBlendInfo blend; } Quick;
+-static int quick_state(const GeGxm *g, const GeRaster *r, Quick *q) {
++static int quick_state(const GeGxm *g, const GeVertex *v, uint32_t count, const GeRaster *r, Quick *q) {
+     const float (*p)[4] = r->pixel;
+     /* Dither only hides the steps of a 16-bit buffer, which this has not. */
+     if (p[16][3] != 0 || p[12][2] >= 0 || p[5][3] + p[6][3] > 0
+@@ -1165,6 +1165,12 @@ static int quick_state(const GeGxm *g, const GeRaster *r, Quick *q) {
+             q->height = (unsigned)p[0][1];
+             u[0][1] = 1;
+         }
++        /* A drawn buffer has a stride, and the sampler repeats no such texture. */
++        if (r->source.address && (r->texture_wrap & 0x101) != 0x101)
++            for (uint32_t i = 0; i < count; ++i) {
++                float s = v[i].u/v[i].q, t = v[i].v/v[i].q;
++                if (!(s >= 0 && s <= 1 && t >= 0 && t <= 1)) return 0;
++            }
+         if (function) u[1][0] = u[1][1] = u[1][2] = 1;
+         if (function == 3 && alpha) u[1][3] = 1;
+         if (!alpha) u[2][0] = 1;
+@@ -1240,14 +1246,15 @@ static unsigned quick_program(GeGxm *g, const Quick *q) {
+     const SceGxmBlendInfo *b = &q->blend;
+     uint32_t key = q->program | (uint32_t)b->colorMask << 2 | (uint32_t)b->colorFunc << 6 | (uint32_t)b->alphaFunc << 10
+         | (uint32_t)b->colorSrc << 14 | (uint32_t)b->colorDst << 18;
+-    for (unsigned i = 0; i < g->quick_count; ++i) if (g->quick_keys[i] == key) return QUICK + i;
++    for (unsigned i = 0; i < g->quick_count; ++i) if (g->quick_keys[i] == key) return g->fs[QUICK + i] ? QUICK + i : 0;
+     if (g->quick_count == QUICK_COUNT) return 0;
+     unsigned at = g->quick_count;
+     if (sceGxmShaderPatcherCreateFragmentProgram(g->patch, g->ids[QUICK_IDS + q->program], SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+-            SCE_GXM_MULTISAMPLE_NONE, b, (const SceGxmProgram *)pixel_v, &g->fs[QUICK + at])) { g->fs[QUICK + at] = NULL; return 0; }
++            SCE_GXM_MULTISAMPLE_NONE, b, (const SceGxmProgram *)pixel_v, &g->fs[QUICK + at])) g->fs[QUICK + at] = NULL;
++    /* One that cannot be made is not tried again. */
+     g->quick_keys[at] = key;
+     ++g->quick_count;
+-    return QUICK + at;
++    return g->fs[QUICK + at] ? QUICK + at : 0;
+ }
+ 
+ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaster *r) {
+@@ -1544,7 +1551,7 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+     if (planes) fragment=6;
+     unsigned fast_opaque = 0;
+     Quick quick = {.linear = 0};
+-    unsigned quick_fragment = g->quick && r->shader==3 && quick_state(g, r, &quick) ? quick_program(g, &quick) : 0;
++    unsigned quick_fragment = g->quick && r->shader==3 && quick_state(g, vertices, count, r, &quick) ? quick_program(g, &quick) : 0;
+     if (!quick_fragment) quick.linear = quick.height = 0;
+     if (quick_fragment) fragment = quick_fragment;
+     else if (r->shader==3) {
+-- 
+2.43.0
+
