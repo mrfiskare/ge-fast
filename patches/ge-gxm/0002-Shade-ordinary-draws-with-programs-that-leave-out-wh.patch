@@ -1,0 +1,704 @@
+From 787e11cd67d5238ffbc58c1bc14a5a9594b34365 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 02:41:09 +0000
+Subject: [PATCH 2/2] Shade ordinary draws with programs that leave out what
+ they do not use
+
+pixel_f.cg does all the GE can do for every pixel it is asked for. Twenty
+programs made from the same source leave out the stencil and colour tests,
+depth range, dither, logic operations, masks, mip levels and projective
+coordinates, for draws whose state says that those change nothing.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PY6CdfBNk2cAJL3Gn5uum2
+---
+ shaders/pixel_f.cg                            | 64 ++++++++++++++-
+ shaders/pixel_simple_plain_blend_depth_f.cg   | 10 +++
+ shaders/pixel_simple_plain_blend_f.cg         |  9 ++
+ shaders/pixel_simple_plain_depth_f.cg         | 10 +++
+ shaders/pixel_simple_plain_f.cg               |  9 ++
+ shaders/pixel_simple_sprite_linear_blend_f.cg |  9 ++
+ shaders/pixel_simple_sprite_linear_f.cg       |  9 ++
+ shaders/pixel_simple_sprite_point_blend_f.cg  |  9 ++
+ shaders/pixel_simple_sprite_point_f.cg        |  9 ++
+ .../pixel_simple_through_linear_blend_f.cg    |  9 ++
+ shaders/pixel_simple_through_linear_f.cg      |  9 ++
+ shaders/pixel_simple_through_point_blend_f.cg |  9 ++
+ shaders/pixel_simple_through_point_f.cg       |  9 ++
+ ...pixel_simple_world_linear_blend_depth_f.cg | 10 +++
+ shaders/pixel_simple_world_linear_blend_f.cg  |  9 ++
+ shaders/pixel_simple_world_linear_depth_f.cg  | 10 +++
+ shaders/pixel_simple_world_linear_f.cg        |  9 ++
+ .../pixel_simple_world_point_blend_depth_f.cg | 10 +++
+ shaders/pixel_simple_world_point_blend_f.cg   |  9 ++
+ shaders/pixel_simple_world_point_depth_f.cg   | 10 +++
+ shaders/pixel_simple_world_point_f.cg         |  9 ++
+ src/gxm.c                                     | 82 ++++++++++++++++---
+ tools/shaders.py                              |  9 +-
+ 23 files changed, 325 insertions(+), 16 deletions(-)
+ create mode 100644 shaders/pixel_simple_plain_blend_depth_f.cg
+ create mode 100644 shaders/pixel_simple_plain_blend_f.cg
+ create mode 100644 shaders/pixel_simple_plain_depth_f.cg
+ create mode 100644 shaders/pixel_simple_plain_f.cg
+ create mode 100644 shaders/pixel_simple_sprite_linear_blend_f.cg
+ create mode 100644 shaders/pixel_simple_sprite_linear_f.cg
+ create mode 100644 shaders/pixel_simple_sprite_point_blend_f.cg
+ create mode 100644 shaders/pixel_simple_sprite_point_f.cg
+ create mode 100644 shaders/pixel_simple_through_linear_blend_f.cg
+ create mode 100644 shaders/pixel_simple_through_linear_f.cg
+ create mode 100644 shaders/pixel_simple_through_point_blend_f.cg
+ create mode 100644 shaders/pixel_simple_through_point_f.cg
+ create mode 100644 shaders/pixel_simple_world_linear_blend_depth_f.cg
+ create mode 100644 shaders/pixel_simple_world_linear_blend_f.cg
+ create mode 100644 shaders/pixel_simple_world_linear_depth_f.cg
+ create mode 100644 shaders/pixel_simple_world_linear_f.cg
+ create mode 100644 shaders/pixel_simple_world_point_blend_depth_f.cg
+ create mode 100644 shaders/pixel_simple_world_point_blend_f.cg
+ create mode 100644 shaders/pixel_simple_world_point_depth_f.cg
+ create mode 100644 shaders/pixel_simple_world_point_f.cg
+
+diff --git a/shaders/pixel_f.cg b/shaders/pixel_f.cg
+index af8e56a..81b7932 100644
+--- a/shaders/pixel_f.cg
++++ b/shaders/pixel_f.cg
+@@ -159,6 +159,13 @@ float heldAlpha(float4 frame, float a) {
+ #else
+ #define DROP discard
+ #endif
++// SIMPLE leaves out what most draws of a game do without, for gxm.c to pick
++// where the draw's state says that the result is the same: a stencil test,
++// colour test, depth range, logic operation and dither, a write mask other
++// than one that keeps the alpha, mip levels, and a projective coordinate. The
++// rest is fixed by three more: TEXTURE is 0 without one, else how texMode.w
++// says its coordinates come (1 for 0, 2 for 1 and 3 for 2); FILTER is whether
++// it is linear, magnified and minified; BLEND is whether the draw blends.
+ __nativecolor __regformat unsigned char4 main(
+     __regformat unsigned char4 target:FRAGCOLOR, float4 pos:WPOS,
+     float2 uv:TEXCOORD0, float4 color:TEXCOORD1, float3 fog:TEXCOORD2,
+@@ -189,7 +196,9 @@ __nativecolor __regformat unsigned char4 main(
+     float gone=0;
+     float2 from=px-float2(depth0.w,depth1.w);
+     float deep=clamp(depth0.x+depth0.y*from.x+depth0.z*from.y+floor((depth1.x+depth1.y*from.x+depth1.z*from.y)*(1.0/16384)),0,65535);
++#ifndef SIMPLE
+     if (fixA.w+fixB.w>0.5 && (deep<fixA.w-0.5 || deep>65535.5-fixB.w)) DROP;
++#endif
+     deep=(deep+1)*(1.0/131072);
+ #endif
+     // The GE's scissor, inclusive: GXM's region clip leaves whole tiles. The
+@@ -203,6 +212,38 @@ __nativecolor __regformat unsigned char4 main(
+     // To blending and the stencil the alpha 565 lacks is 0 (ppsspp-ref
+     // DrawPixel.cpp GetPixelColor, GetPixelStencil).
+     if (frame.y>0 && frame.x==0) dst.a=0;
++#if !defined(SIMPLE) || TEXTURE
++#ifdef SIMPLE
++    {
++#if TEXTURE==1
++        float2 st=fog.y>1e-30 ? uv/fog.y : float2(0.999984741,0.999984741);
++#else
++        float2 from=px-float2(uvS1.w,uvT1.w);
++        float2 st=float2(PLANE_AT(uvS0,uvS1,from),PLANE_AT(uvT0,uvT1,from));
++#if TEXTURE==3
++        st*=float2(uvS0.w,uvT0.w);
++#else
++        // As below, for q alone: no mip level asks for the other one.
++        float q=PLANE_AT(uvQ0,uvQ1,from);
++        float both=max(q,0.00001);
++        float up=exp2(15-floor(log2(both)));
++        float high=step(65536.0,both*up);
++        float low=step(both*up,32767.5);
++        up*=1-high*0.5+low;
++        both*=up;
++        float upper=floor(both*(1.0/256));
++        float4 r=floor(tex2D<float4>(reciprocals,float2((both-upper*256+0.5)*(1.0/256),(upper-127.5)*(1.0/128)))*255+0.5);
++        float2 size=abs(st);
++        float2 whole=size*(256+r.y+r.z*256)+floor(size*r.x*(1.0/256));
++        st=q>0.5 ? sign(st)*whole*(1.0/16777216)*(float2(uvS0.w,uvT0.w)*up) : float2(0.999984741,0.999984741);
++#endif
++#endif
++        float code=sizeInfo.z;
++        float2 held;
++        held.y=floor(code*0.25); code-=held.y*4;
++        held.x=floor(code*0.5);
++        float4 t=sampleLevel(tex,st,sizeInfo.xy,FILTER,uvLod,max(held,1-uvLod.w));
++#else
+     if (texMode.x>=0) {
+         // Without planes s and t come over w, and q is 1/w, or the third
+         // coordinate a projective texgen gives over w (pixel_v.cg).
+@@ -269,6 +310,7 @@ __nativecolor __regformat unsigned char4 main(
+         // four bits of its mantissa, in 1/16 (ppsspp-ref GEMath.h GELog16).
+         float detail=uvLod.x-exponent.y*16-(floor(both.y*(1.0/2048))-16);
+         float4 t=sampleGE(tex,st,sizeInfo,uvLod,mips,detail,env.w/max(levelQ,0.00001));
++#endif
+         float3 rgb;
+         if (texMode.x<0.5) rgb=(src.rgb+1)*t.rgb;
+         else if (texMode.x<1.5) rgb=texMode.y>0 ? (src.rgb+1)*(255-t.a)+(t.rgb+1)*t.a : t.rgb*256;
+@@ -278,6 +320,7 @@ __nativecolor __regformat unsigned char4 main(
+         src.rgb=min(float3(255,255,255),floor(rgb*texMode.z*(1.0/256)));
+         if (texMode.y>0 && texMode.x!=1) src.a=texMode.x==3 ? t.a : floor((src.a+1)*t.a*(1.0/256));
+     }
++#endif
+     // The second colour goes on top of the texture, doubled with it, and the
+     // combined fragment colour is clamped to 8 bits before fog, colour test,
+     // blending and dithering (PPSSPP GPU/Software/DrawPixel.cpp).
+@@ -287,8 +330,13 @@ __nativecolor __regformat unsigned char4 main(
+     // The colour test takes the fragment's own colour, as the texture
+     // function and the fog left it (ppsspp-ref DrawPixel.cpp, which tests
+     // after Rasterizer.cpp has applied both).
++#ifndef SIMPLE
+     unsigned char3 masked=(unsigned char3)src.rgb & (unsigned char3)colorMask.rgb;
++#endif
+     float a=(float)((unsigned char)src.a & (unsigned char)test.w);
++#ifdef SIMPLE
++    if ((a-test.x)*(test.y-a)*test.z<0) DROP;
++#else
+     float s=(float)((unsigned char)dst.a & (unsigned char)stencil.w);
+     // The alpha test applies whenever it is enabled; with it off the bounds
+     // in test always pass, so no separate gate is needed (state.w is the
+@@ -300,7 +348,8 @@ __nativecolor __regformat unsigned char4 main(
+     if ((a-test.x)*(test.y-a)*test.z<0 || stencilPasses*alphaOp.w<-0.01) DROP;
+     if (colorRef.a==1 || (colorRef.a==3 && !all(masked==(unsigned char3)colorRef.rgb)) ||
+         (colorRef.a==4 && all(masked==(unsigned char3)colorRef.rgb))) DROP;
+-#ifndef WRITE_DEPTH
++#endif
++#if !defined(WRITE_DEPTH) && !defined(SIMPLE)
+     if (fixA.w+fixB.w>0.5) {
+         float2 from=px-float2(depth0.w,depth1.w);
+         float deep=clamp(depth0.x+depth0.y*from.x+depth0.z*from.y+floor((depth1.x+depth1.y*from.x+depth1.z*from.y)*(1.0/16384)),0,65535);
+@@ -311,6 +360,7 @@ __nativecolor __regformat unsigned char4 main(
+     // colorMask.w is a depth on the far side of every one the GE has.
+     depth=gone>0.5 ? colorMask.w : deep;
+ #endif
++#ifndef SIMPLE
+     if (stencilPasses<-0.01) {
+         float result=dst.a;
+         if (failOp.x==1) result=0;
+@@ -323,7 +373,10 @@ __nativecolor __regformat unsigned char4 main(
+         outputAlpha=(outputAlpha & ~mask)|(target.a & mask);
+         return unsigned char4(target.rgb,(unsigned char)heldAlpha(frame,(float)outputAlpha));
+     }
+-    if (blendMode.w>0) {
++    if (blendMode.w>0)
++#endif
++#if !defined(SIMPLE) || BLEND
++    {
+         float3 sa=blendTerm(src.rgb,factor(blendMode.x,dst.rgb,src.a,dst.a,fixA.rgb));
+         float3 db=blendTerm(dst.rgb,factor(blendMode.y,src.rgb,src.a,dst.a,fixB.rgb));
+         if (blendMode.z==0) src.rgb=sa+db;
+@@ -333,13 +386,19 @@ __nativecolor __regformat unsigned char4 main(
+         else if (blendMode.z==4) src.rgb=max((float3)src.rgb,(float3)dst.rgb);
+         else src.rgb=abs(src.rgb-dst.rgb);
+     }
++#endif
++#ifndef SIMPLE
+     if (state.x>0) {
+         float2 cell=frac(px*0.25)*4;
+         float4 col=float4(0,1,2,3);
+         float4 weights=saturate(1-abs(cell.y-col));
+         src.rgb+=dot(weights.x*d0+weights.y*d1+weights.z*d2+weights.w*d3,saturate(1-abs(cell.x-col)));
+     }
++#endif
+     src.rgb=clamp(src.rgb,0,255);
++#ifdef SIMPLE
++    unsigned char4 stored=unsigned char4((unsigned char3)src.rgb,target.a);
++#else
+     if (alphaOp.x==0) src.a=dst.a;
+     else if (alphaOp.x==1) src.a=0;
+     else if (alphaOp.x==2) src.a=alphaOp.y;
+@@ -361,6 +420,7 @@ __nativecolor __regformat unsigned char4 main(
+     }
+     unsigned char4 keep=(unsigned char4)writeMask;
+     unsigned char4 stored=(target & keep) | (pixel & ~keep);
++#endif
+     // The PSP keeps only what its draw buffer's format holds, and reads back
+     // what it stored: 565, 5551 and 4444 keep each channel's top bits and
+     // give them back with those bits repeated into the low ones, which is
+diff --git a/shaders/pixel_simple_plain_blend_depth_f.cg b/shaders/pixel_simple_plain_blend_depth_f.cg
+new file mode 100644
+index 0000000..7d6d363
+--- /dev/null
++++ b/shaders/pixel_simple_plain_blend_depth_f.cg
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 0
++#define FILTER 0
++#define BLEND 1
++#define WRITE_DEPTH 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_plain_blend_f.cg b/shaders/pixel_simple_plain_blend_f.cg
+new file mode 100644
+index 0000000..20e680e
+--- /dev/null
++++ b/shaders/pixel_simple_plain_blend_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 0
++#define FILTER 0
++#define BLEND 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_plain_depth_f.cg b/shaders/pixel_simple_plain_depth_f.cg
+new file mode 100644
+index 0000000..2d718ed
+--- /dev/null
++++ b/shaders/pixel_simple_plain_depth_f.cg
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 0
++#define FILTER 0
++#define BLEND 0
++#define WRITE_DEPTH 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_plain_f.cg b/shaders/pixel_simple_plain_f.cg
+new file mode 100644
+index 0000000..1d7e2eb
+--- /dev/null
++++ b/shaders/pixel_simple_plain_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 0
++#define FILTER 0
++#define BLEND 0
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_sprite_linear_blend_f.cg b/shaders/pixel_simple_sprite_linear_blend_f.cg
+new file mode 100644
+index 0000000..c859aba
+--- /dev/null
++++ b/shaders/pixel_simple_sprite_linear_blend_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 1
++#define FILTER 1
++#define BLEND 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_sprite_linear_f.cg b/shaders/pixel_simple_sprite_linear_f.cg
+new file mode 100644
+index 0000000..24cd72a
+--- /dev/null
++++ b/shaders/pixel_simple_sprite_linear_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 1
++#define FILTER 1
++#define BLEND 0
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_sprite_point_blend_f.cg b/shaders/pixel_simple_sprite_point_blend_f.cg
+new file mode 100644
+index 0000000..69ef3e4
+--- /dev/null
++++ b/shaders/pixel_simple_sprite_point_blend_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 1
++#define FILTER 0
++#define BLEND 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_sprite_point_f.cg b/shaders/pixel_simple_sprite_point_f.cg
+new file mode 100644
+index 0000000..d272807
+--- /dev/null
++++ b/shaders/pixel_simple_sprite_point_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 1
++#define FILTER 0
++#define BLEND 0
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_through_linear_blend_f.cg b/shaders/pixel_simple_through_linear_blend_f.cg
+new file mode 100644
+index 0000000..7811fa5
+--- /dev/null
++++ b/shaders/pixel_simple_through_linear_blend_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 3
++#define FILTER 1
++#define BLEND 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_through_linear_f.cg b/shaders/pixel_simple_through_linear_f.cg
+new file mode 100644
+index 0000000..af04c49
+--- /dev/null
++++ b/shaders/pixel_simple_through_linear_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 3
++#define FILTER 1
++#define BLEND 0
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_through_point_blend_f.cg b/shaders/pixel_simple_through_point_blend_f.cg
+new file mode 100644
+index 0000000..90e7e85
+--- /dev/null
++++ b/shaders/pixel_simple_through_point_blend_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 3
++#define FILTER 0
++#define BLEND 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_through_point_f.cg b/shaders/pixel_simple_through_point_f.cg
+new file mode 100644
+index 0000000..45c9a0c
+--- /dev/null
++++ b/shaders/pixel_simple_through_point_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 3
++#define FILTER 0
++#define BLEND 0
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_world_linear_blend_depth_f.cg b/shaders/pixel_simple_world_linear_blend_depth_f.cg
+new file mode 100644
+index 0000000..336f92d
+--- /dev/null
++++ b/shaders/pixel_simple_world_linear_blend_depth_f.cg
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 2
++#define FILTER 1
++#define BLEND 1
++#define WRITE_DEPTH 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_world_linear_blend_f.cg b/shaders/pixel_simple_world_linear_blend_f.cg
+new file mode 100644
+index 0000000..3b90d5c
+--- /dev/null
++++ b/shaders/pixel_simple_world_linear_blend_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 2
++#define FILTER 1
++#define BLEND 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_world_linear_depth_f.cg b/shaders/pixel_simple_world_linear_depth_f.cg
+new file mode 100644
+index 0000000..6b76360
+--- /dev/null
++++ b/shaders/pixel_simple_world_linear_depth_f.cg
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 2
++#define FILTER 1
++#define BLEND 0
++#define WRITE_DEPTH 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_world_linear_f.cg b/shaders/pixel_simple_world_linear_f.cg
+new file mode 100644
+index 0000000..7ac7d68
+--- /dev/null
++++ b/shaders/pixel_simple_world_linear_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 2
++#define FILTER 1
++#define BLEND 0
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_world_point_blend_depth_f.cg b/shaders/pixel_simple_world_point_blend_depth_f.cg
+new file mode 100644
+index 0000000..ca33f2f
+--- /dev/null
++++ b/shaders/pixel_simple_world_point_blend_depth_f.cg
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 2
++#define FILTER 0
++#define BLEND 1
++#define WRITE_DEPTH 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_world_point_blend_f.cg b/shaders/pixel_simple_world_point_blend_f.cg
+new file mode 100644
+index 0000000..8653ca5
+--- /dev/null
++++ b/shaders/pixel_simple_world_point_blend_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 2
++#define FILTER 0
++#define BLEND 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_world_point_depth_f.cg b/shaders/pixel_simple_world_point_depth_f.cg
+new file mode 100644
+index 0000000..03b7d2f
+--- /dev/null
++++ b/shaders/pixel_simple_world_point_depth_f.cg
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 2
++#define FILTER 0
++#define BLEND 0
++#define WRITE_DEPTH 1
++#include "pixel_f.cg"
+diff --git a/shaders/pixel_simple_world_point_f.cg b/shaders/pixel_simple_world_point_f.cg
+new file mode 100644
+index 0000000..f8f7c13
+--- /dev/null
++++ b/shaders/pixel_simple_world_point_f.cg
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// pixel_f.cg for draws that need little of it: see SIMPLE there.
++// shacc: precise
++// shacc: exact-math
++#define SIMPLE
++#define TEXTURE 2
++#define FILTER 0
++#define BLEND 0
++#include "pixel_f.cg"
+diff --git a/src/gxm.c b/src/gxm.c
+index ae347e6..70b5b88 100644
+--- a/src/gxm.c
++++ b/src/gxm.c
+@@ -11,6 +11,8 @@ enum { BATCH_MAX_TRIS = 256, INDEX_COUNT = BATCH_MAX_TRIS * 3, INDEX_BYTES = IND
+     TABLE = 4096, TABLE_BYTES = 32768 * sizeof(uint32_t),
+     /* The parts of a pixel program's uniforms ge.rs fills. */
+     PIXEL = 34,
++    /* The first of the programs in `simple`, and how many there are. */
++    SIMPLE = 20, SIMPLE_COUNT = 20,
+     MAX_ARENA_SEGMENTS = 16 };
+ #ifndef ENABLE_LIN_BATCH
+ #define ENABLE_LIN_BATCH 0
+@@ -27,6 +29,32 @@ static const struct { const char *name; float value[4]; } blend_state[] = {
+     {"uWrite", {1,1,1,0}}, {"uStencilTest", {-1,256,1,0}}, {"uStencilWrite", {0}},
+ };
+ static const unsigned fast_pixel_index[11] = {0, 1, 19, 20, 21, 22, 23, 27, 28, 25, 26};
++/* pixel_f.cg without what a draw does not need (SIMPLE there), by how its
++ * texture coordinates come, its filter, and whether it blends and writes the
++ * GE's own depth. The coordinates are 0 for no texture, 1 for a sprite's, 2 for
++ * planes over q and 3 for through mode's planes. */
++static const struct { const unsigned char *program; uint8_t texture, linear, blend, depth; } simple[SIMPLE_COUNT] = {
++    {pixel_simple_plain_f, 0, 0, 0, 0},
++    {pixel_simple_plain_depth_f, 0, 0, 0, 1},
++    {pixel_simple_plain_blend_f, 0, 0, 1, 0},
++    {pixel_simple_plain_blend_depth_f, 0, 0, 1, 1},
++    {pixel_simple_sprite_point_f, 1, 0, 0, 0},
++    {pixel_simple_sprite_point_blend_f, 1, 0, 1, 0},
++    {pixel_simple_sprite_linear_f, 1, 1, 0, 0},
++    {pixel_simple_sprite_linear_blend_f, 1, 1, 1, 0},
++    {pixel_simple_world_point_f, 2, 0, 0, 0},
++    {pixel_simple_world_point_depth_f, 2, 0, 0, 1},
++    {pixel_simple_world_point_blend_f, 2, 0, 1, 0},
++    {pixel_simple_world_point_blend_depth_f, 2, 0, 1, 1},
++    {pixel_simple_world_linear_f, 2, 1, 0, 0},
++    {pixel_simple_world_linear_depth_f, 2, 1, 0, 1},
++    {pixel_simple_world_linear_blend_f, 2, 1, 1, 0},
++    {pixel_simple_world_linear_blend_depth_f, 2, 1, 1, 1},
++    {pixel_simple_through_point_f, 3, 0, 0, 0},
++    {pixel_simple_through_point_blend_f, 3, 0, 1, 0},
++    {pixel_simple_through_linear_f, 3, 1, 0, 0},
++    {pixel_simple_through_linear_blend_f, 3, 1, 1, 0},
++};
+ /* Where a program keeps `vectors` float4s in the buffer reserved for its
+  * uniforms, in floats. sceGxmSetUniformDataF converts and copies one
+  * component at a time; these are plain floats, so the draws that fill dozens
+@@ -44,12 +72,13 @@ static int float4_slot(const SceGxmProgram *program, const char *name, unsigned
+ struct GeGxm {
+     SceGxmContext *ctx;
+     SceGxmShaderPatcher *patch;
+-    SceGxmShaderPatcherId ids[22];
++    SceGxmShaderPatcherId ids[22+SIMPLE_COUNT];
+     SceGxmVertexProgram *vs[4];
+-    SceGxmFragmentProgram *fs[20];
++    SceGxmFragmentProgram *fs[SIMPLE+SIMPLE_COUNT];
+     /* Where each uniform lies in its program's buffer, in floats, or -1. The
+-     * first index: general and fixed LOD programs, with and without depth. */
+-    int16_t pixel_slots[4][PIXEL], fast_slots[2][11], fast_lin_slot;
++     * first index: general and fixed LOD programs, with and without depth, then
++     * the simple ones. */
++    int16_t pixel_slots[4+SIMPLE_COUNT][PIXEL], fast_slots[2][11], fast_lin_slot;
+     const SceGxmProgramParameter *fast_batched_params[2][3];
+     const SceGxmProgramParameter *fast_lin_batched_params[2];
+     const SceGxmProgramParameter *planes[5];
+@@ -269,7 +298,7 @@ int ge_gxm_create(GeGxm **out, SceGxmContext *context, SceGxmShaderPatcher *patc
+     g->readback = memory->readback;
+     const SceGxmProgram *vp = (const SceGxmProgram *)nativeres_color_v;
+     const SceGxmProgram *fp = (const SceGxmProgram *)nativeres_color_f;
+-    const SceGxmProgram *programs[] = {vp, fp, (const SceGxmProgram *)nativeres_texture_v,
++    const SceGxmProgram *programs[22+SIMPLE_COUNT] = {vp, fp, (const SceGxmProgram *)nativeres_texture_v,
+         (const SceGxmProgram *)nativeres_texture_tint_f, (const SceGxmProgram *)nativeres_color_read_f,
+         (const SceGxmProgram *)nativeres_textured_v, (const SceGxmProgram *)nativeres_textured_fix_ge_f,
+         (const SceGxmProgram *)nativeres_textured_read_nodepth_f,(const SceGxmProgram *)planes_f,(const SceGxmProgram *)pixel_f,
+@@ -280,6 +309,7 @@ int ge_gxm_create(GeGxm **out, SceGxmContext *context, SceGxmShaderPatcher *patc
+         (const SceGxmProgram *)pixel_fast_lin_depth_f,
+         (const SceGxmProgram *)pixel_fast_batched_f, (const SceGxmProgram *)pixel_fast_depth_batched_f,
+         (const SceGxmProgram *)pixel_fast_lin_depth_batched_f};
++    for (unsigned i = 0; i < SIMPLE_COUNT; ++i) programs[22+i] = (const SceGxmProgram *)simple[i].program;
+     int rc;
+     /* A scene's notification has to lie in the region GXM sets aside for
+      * them: a console refuses to end the scene with any other address. */
+@@ -360,10 +390,10 @@ int ge_gxm_create(GeGxm **out, SceGxmContext *context, SceGxmShaderPatcher *patc
+         "d0","d1","d2","d3","state","test","stencil","alphaOp","colorRef","colorMask","failOp",
+         "uvS0","uvS1","uvT0","uvT1","uvLod","frame","depth0","depth1","uvQ0","uvQ1","mips","edgeX","edgeY","edgeC","scissor"};
+     static const unsigned pixel_programs[] = {9, 12, 13, 14};
+-    for (unsigned j=0;j<4;j++) for (unsigned i=0;i<PIXEL;i++) {
+-        const SceGxmProgram *program=programs[pixel_programs[j]];
++    for (unsigned j=0;j<4+SIMPLE_COUNT;j++) for (unsigned i=0;i<PIXEL;i++) {
++        const SceGxmProgram *program=programs[j<4 ? pixel_programs[j] : 18+j];
+         g->pixel_slots[j][i]=float4_slot(program,pixel_names[i],1);
+-        /* The fixed LOD programs may do without some. */
++        /* All but the first two may do without some. */
+         if (g->pixel_slots[j][i]<0 && (j<2 || sceGxmProgramFindParameterByName(program,pixel_names[i]))) { rc=-5; goto fail; }
+     }
+     static const char *const fast_names[11] = {
+@@ -385,11 +415,11 @@ int ge_gxm_create(GeGxm **out, SceGxmContext *context, SceGxmShaderPatcher *patc
+         if (!g->fast_lin_batched_params[i]) { rc=-5; goto fail; }
+     }
+     static const unsigned fragment_id[] = {1, 1, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 15, 3, 16, 17, 18, 19, 20, 21};
+-    for (unsigned i = 0; i < sizeof(fragment_id)/sizeof(fragment_id[0]); ++i) {
++    for (unsigned i = 0; i < SIMPLE+SIMPLE_COUNT; ++i) {
+         SceGxmBlendInfo blend = {.colorMask = i && i != 12 ? SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B : 0,
+             .colorFunc = SCE_GXM_BLEND_FUNC_NONE, .alphaFunc = SCE_GXM_BLEND_FUNC_NONE};
+-        if (i == 3 || i == 5 || (i >= 7 && i != 12 && i < 14)) blend.colorMask |= SCE_GXM_COLOR_MASK_A;
+-        rc = sceGxmShaderPatcherCreateFragmentProgram(patch, g->ids[fragment_id[i]], SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
++        if (i == 3 || i == 5 || (i >= 7 && i != 12 && i < 14) || i >= SIMPLE) blend.colorMask |= SCE_GXM_COLOR_MASK_A;
++        rc = sceGxmShaderPatcherCreateFragmentProgram(patch, g->ids[i < SIMPLE ? fragment_id[i] : i+2], SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+             SCE_GXM_MULTISAMPLE_NONE, &blend,
+             /* Pair each fragment program with the vertex program it runs
+              * behind: the varyings are matched against that one. */
+@@ -1066,6 +1096,29 @@ static int is_fast_opaque(const GeVertex *v, uint32_t count, const GeRaster *r)
+     return 1;
+ }
+ 
++/* The program in `simple` that gives this draw the same pixels as pixel_f.cg, or
++ * 0 for none. */
++static unsigned simple_program(const GeRaster *r, unsigned writes_depth) {
++    const float (*p)[4] = r->pixel;
++    /* Colour test, dither, logic operation, depth range, a mask that keeps
++     * more or less than the alpha, a stencil test, mip levels. */
++    if (p[16][3] != 0 || p[12][0] != 0 || p[12][2] >= 0 || p[5][3] + p[6][3] > 0
++        || p[7][0] != 0 || p[7][1] != 0 || p[7][2] != 0 || p[7][3] != 255
++        || p[14][0] > 0 || p[14][1] < 255 || p[14][2] < 0) return 0;
++    unsigned texture = 0, linear = 0;
++    if (p[1][0] >= 0) {
++        linear = r->filter & 1;
++        if (p[23][2] > 0 || linear != ((r->filter >> 8) & 1)) return 0;
++        if (p[1][3] != 0 && p[1][3] != 1 && p[1][3] != 2) return 0;
++        texture = 1 + (unsigned)p[1][3];
++    }
++    unsigned blend = p[4][3] > 0;
++    for (unsigned i = 0; i < SIMPLE_COUNT; ++i)
++        if (simple[i].texture == texture && simple[i].linear == linear && simple[i].blend == blend && simple[i].depth == writes_depth)
++            return SIMPLE + i;
++    return 0;
++}
++
+ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaster *r) {
+     Submission *s = p;
+     GeGxm *g = s->g;
+@@ -1370,7 +1423,10 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+                 fragment = writes_depth ? 15 : 14;
+             }
+         }
+-        else fragment=r->pixel[23][1]<0 ? 10+writes_depth : writes_depth ? 9 : 7;
++        else {
++            fragment = simple_program(r, writes_depth);
++            if (!fragment) fragment=r->pixel[23][1]<0 ? 10+writes_depth : writes_depth ? 9 : 7;
++        }
+     }
+     if (depth_load) fragment=12;
+     unsigned generic = r->shader==3;
+@@ -1584,7 +1640,7 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+              * them: reserving a buffer means filling all of it again. */
+             if (!g->state.pixels || memcmp(g->state.pixel,pixel,sizeof(pixel))) {
+                 int rc=f?0:sceGxmReserveFragmentDefaultUniformBuffer(ctx,&f);
+-                const int16_t *slots=g->pixel_slots[fragment>=10 ? fragment-8 : fragment==9];
++                const int16_t *slots=g->pixel_slots[fragment>=SIMPLE ? fragment-SIMPLE+4 : fragment>=10 ? fragment-8 : fragment==9];
+                 for (unsigned i=0;i<PIXEL && !rc;i++)
+                     if (slots[i]>=0) memcpy((float *)f+slots[i],pixel[i],16);
+                 if (rc) return rc;
+diff --git a/tools/shaders.py b/tools/shaders.py
+index a237aaf..6dc58c3 100644
+--- a/tools/shaders.py
++++ b/tools/shaders.py
+@@ -10,7 +10,14 @@ for name in ("nativeres_color_v", "nativeres_color_f", "nativeres_texture_v", "n
+              "nativeres_textured_read_nodepth_f", "planes_f", "pixel_f", "pixel_v", "depth_f", "pixel_depth_f",
+              "pixel_fixed_f", "pixel_fixed_depth_f", "depth_load_f",
+              "pixel_fast_f", "pixel_fast_depth_f", "pixel_fast_lin_depth_f",
+-             "pixel_fast_batched_f", "pixel_fast_depth_batched_f", "pixel_fast_lin_depth_batched_f"):
++             "pixel_fast_batched_f", "pixel_fast_depth_batched_f", "pixel_fast_lin_depth_batched_f",
++             "pixel_simple_plain_f", "pixel_simple_plain_depth_f", "pixel_simple_plain_blend_f",
++             "pixel_simple_plain_blend_depth_f", "pixel_simple_sprite_point_f", "pixel_simple_sprite_point_blend_f",
++             "pixel_simple_sprite_linear_f", "pixel_simple_sprite_linear_blend_f", "pixel_simple_world_point_f",
++             "pixel_simple_world_point_depth_f", "pixel_simple_world_point_blend_f", "pixel_simple_world_point_blend_depth_f",
++             "pixel_simple_world_linear_f", "pixel_simple_world_linear_depth_f", "pixel_simple_world_linear_blend_f",
++             "pixel_simple_world_linear_blend_depth_f", "pixel_simple_through_point_f", "pixel_simple_through_point_blend_f",
++             "pixel_simple_through_linear_f", "pixel_simple_through_linear_blend_f"):
+     folder = root if name.startswith('nativeres_') else pathlib.Path('shaders')
+     data = (folder / f"{name}.gxp").read_bytes()
+     if data[:4] != b"GXP\0":
+-- 
+2.43.0
+
