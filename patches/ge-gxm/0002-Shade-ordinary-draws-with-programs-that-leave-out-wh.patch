@@ -1,7 +1,7 @@
 From 787e11cd67d5238ffbc58c1bc14a5a9594b34365 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 02:41:09 +0000
-Subject: [PATCH 2/2] Shade ordinary draws with programs that leave out what
+Subject: [PATCH 2/3] Shade ordinary draws with programs that leave out what
  they do not use
 
 pixel_f.cg does all the GE can do for every pixel it is asked for. Twenty
