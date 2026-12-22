@@ -1,0 +1,438 @@
+From bc2269b6e2915412296a1c9d02f18931c3c8ecca Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 19:06:29 +0000
+Subject: [PATCH 1/2] Skin a mesh's vertices once, and light them with whole
+ colours at a time
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PY6CdfBNk2cAJL3Gn5uum2
+---
+ src/ge.rs      | 37 +++++++++++++++++--------
+ src/gelight.rs | 73 +++++++++++++++++++++++---------------------------
+ 2 files changed, 59 insertions(+), 51 deletions(-)
+
+diff --git a/src/ge.rs b/src/ge.rs
+index 32bcc86..b4f16d7 100644
+--- a/src/ge.rs
++++ b/src/ge.rs
+@@ -765,6 +765,8 @@ struct Mesh<'a> {
+     vertices: &'a mut [Vertex], r: &'a mut [f32], flags: &'a mut [u8],
+     /// Where in the batch each was put last, which its owner there confirms.
+     places: &'a mut [u8],
++    /// Its position and normal, moved by the bones; empty without any.
++    skinned: &'a mut [[[f32;3];2]],
+ }
+ impl Mesh<'_> {
+     /// The planes the vertex is past.
+@@ -806,9 +808,10 @@ impl Held {
+ impl Held {
+     /// Room for a mesh of `n` vertices, whose contents are left over. As
+     /// `copy`, until the next one.
+-    fn mesh<'a>(&mut self, n: usize) -> Option<Mesh<'a>> {
++    fn mesh<'a>(&mut self, n: usize, bones: bool) -> Option<Mesh<'a>> {
+         let n = n.next_multiple_of(4);
+-        let size = n*(core::mem::size_of::<Vertex>() + 4 + 1 + 1);
++        let skinned = if bones { n } else { 0 };
++        let size = n*(core::mem::size_of::<Vertex>() + 4 + 1 + 1) + skinned*core::mem::size_of::<[[f32;3];2]>();
+         if size > self.room {
+             let room = size.next_power_of_two().max(4096);
+             // Any bytes are a vertex, but they have to be some.
+@@ -821,7 +824,8 @@ impl Held {
+             let r = self.bytes.add(n*core::mem::size_of::<Vertex>());
+             Some(Mesh { vertices: slice::from_raw_parts_mut(self.bytes.cast(), n),
+                 r: slice::from_raw_parts_mut(r.cast(), n), flags: slice::from_raw_parts_mut(r.add(4*n), n),
+-                places: slice::from_raw_parts_mut(r.add(5*n), n) })
++                places: slice::from_raw_parts_mut(r.add(5*n), n),
++                skinned: slice::from_raw_parts_mut(r.add(6*n).cast(), skinned) })
+         }
+     }
+ }
+@@ -2655,11 +2659,11 @@ impl Visitor<'_> {
+         if use_vcache {
+             vcache_keys.fill(u32::MAX);
+         }
++        let fetched_in_mesh = |buf: &[u8], j: usize| fetch_from_bytes(f, &v_layout, &buf[j*v_stride..][..v_stride], v_pos_scale, v_uv_scale, false);
+         let in_mesh = |buf: &[u8], j: usize| {
+-            let s = &buf[j*v_stride..][..v_stride];
+-            let fetched = fetch_from_bytes(f, &v_layout, s, v_pos_scale, v_uv_scale, false)?;
++            let fetched = fetched_in_mesh(buf, j)?;
+             if weight_count == 0 { return Some(fetched) }
+-            Some(skinned(ge, &weights_from_bytes(f, s, weight_count)?[..weight_count], fetched, floats))
++            Some(skinned(ge, &weights_from_bytes(f, &buf[j*v_stride..][..v_stride], weight_count)?[..weight_count], fetched, floats))
+         };
+         // In the quick mode a mesh's vertices are all transformed first, four
+         // at a time. Its triangles then only pick theirs, and one that has to
+@@ -2668,7 +2672,7 @@ impl Visitor<'_> {
+         let mut mesh = match (bulk_vbuf, named, &matrix, &vp_lanes) {
+             (Some((first, buf)), Some((_, n)), Some((_, Some(unpacked))), Some(viewport))
+                 if quick && !spills && (3..=5).contains(&prim) && n as usize <= Mesh::MOST && in_mesh(buf, 0).is_some() =>
+-                self.scratch.mesh.mesh(n as usize).map(|mesh| (mesh, first, buf, gesimd::Four::of(unpacked, viewport, vp_off))),
++                self.scratch.mesh.mesh(n as usize, weight_count != 0).map(|mesh| (mesh, first, buf, gesimd::Four::of(unpacked, viewport, vp_off))),
+             _ => None,
+         };
+         let position = |buf: &[u8], j: usize| -> Option<[f32;3]> {
+@@ -2681,11 +2685,22 @@ impl Visitor<'_> {
+             }
+             in_mesh(buf, j).map(|v| v.position)
+         };
++        // One with bones is only moved once, for its place.
++        let placed = |mesh: &mut Mesh, buf: &[u8], j: usize| -> Option<[f32;3]> {
++            if mesh.skinned.is_empty() { return position(buf, j) }
++            let v = in_mesh(buf, j)?;
++            mesh.skinned[j] = [v.position, v.normal.unwrap_or([0.0;3])];
++            Some(v.position)
++        };
+         // Neither lights nor bones nor a generated coordinate: the most common
+         // vertex by far needs its colour and coordinates alone.
+         let plain = weight_count == 0 && !lit_enabled && texgen == 0;
+-        let shade_in_mesh = |buf: &[u8], j: usize| -> Result<Shade, i32> {
+-            if !plain { return shade(&in_mesh(buf, j).ok_or(-3)?) }
++        let shade_in_mesh = |mesh: &Mesh, buf: &[u8], j: usize| -> Result<Shade, i32> {
++            if !plain {
++                let mut raw = fetched_in_mesh(buf, j).ok_or(-3)?;
++                if let Some(&[position, normal]) = mesh.skinned.get(j) { (raw.position, raw.normal) = (position, raw.normal.map(|_| normal)); }
++                return shade(&raw)
++            }
+             let s = &buf[j*v_stride..][..v_stride];
+             let short = |at: usize| s.get(at..).and_then(|s| s.first_chunk::<2>()).map(|&b| u16::from_le_bytes(b)).ok_or(-3);
+             let word = |at: usize| s.get(at..).and_then(|s| s.first_chunk::<4>()).map(|&b| u32::from_le_bytes(b)).ok_or(-3);
+@@ -2714,7 +2729,7 @@ impl Visitor<'_> {
+                 let mut at = [[0.0f32; 4]; 3];
+                 let mut read = [true; 4];
+                 for i in 0..4.min(n - from) {
+-                    match position(buf, from + i) { Some(p) => for k in 0..3 { at[k][i] = p[k]; }, None => read[i] = false }
++                    match placed(mesh, buf, from + i) { Some(p) => for k in 0..3 { at[k][i] = p[k]; }, None => read[i] = false }
+                 }
+                 let placed = four.place(at, depth_clip_off);
+                 let (vertices, r, flags) = (&mut mesh.vertices[from..from+4], &mut mesh.r[from..from+4], &mut mesh.flags[from..from+4]);
+@@ -3069,7 +3084,7 @@ impl Visitor<'_> {
+                         }
+                         for (k, slot) in slots.into_iter().enumerate() {
+                             if flags[k] & Mesh::DONE == 0 && mesh.flags[slot] & Mesh::DONE == 0 {
+-                                let Shade { color, specular, uv, q, fog } = shade_in_mesh(buf, slot)?;
++                                let Shade { color, specular, uv, q, fog } = shade_in_mesh(mesh, buf, slot)?;
+                                 let v = &mut mesh.vertices[slot];
+                                 (v.rgba, v.specular, v.u, v.v, v.q, v.fog) = (color, specular, uv[0], uv[1], q, fog);
+                                 mesh.flags[slot] |= Mesh::DONE;
+diff --git a/src/gelight.rs b/src/gelight.rs
+index 4a8c060..2e52d08 100644
+--- a/src/gelight.rs
++++ b/src/gelight.rs
+@@ -10,6 +10,7 @@
+ //! reciprocal square root, and its `pow` is Mitchell's approximation on
+ //! the float's bits.
+ 
++use core::simd::{i32x4, cmp::SimdOrd};
+ use nativeres_core::ge_math::{add, pow2, product_to_f24, recip, truncate24};
+ use super::UsedBits;
+ use nativeres_core::ge_state::{float24, GeState};
+@@ -210,26 +211,29 @@ fn light_exponent(e: f32) -> f32 {
+ 
+ /// A colour as the GE's lighting unit expands it: `2c + 1` per channel
+ /// (`LightColorFactor`).
+-fn factor(color: u32) -> [i32; 4] {
+-    core::array::from_fn(|i| 2 * ((color >> (8 * i)) & 255) as i32 + 1)
++#[inline(always)]
++fn factor(color: u32) -> i32x4 {
++    i32x4::from_array(color.to_le_bytes().map(|c| 2 * i32::from(c) + 1))
+ }
+ 
+ /// Whether any of the first three channels of a colour factor is above
+ /// one, i.e. the colour is not black (`IsLargerThanHalf`).
+-fn lit(f: [i32; 4]) -> bool {
+-    f[0] > 1 || f[1] > 1 || f[2] > 1
++fn lit(f: i32x4) -> bool {
++    f.as_array()[..3].iter().any(|&f| f > 1)
+ }
+ 
+ /// `((2x + 1) x (2s + 1)) >> 10` for an 8-bit factor `f`
+ /// (`GELightColorScale`).
+-fn scale(x: [i32; 4], f: f32) -> [i32; 4] {
++#[inline(always)]
++fn scale(x: i32x4, f: f32) -> i32x4 {
+     let s = if f > 0.0 { ((256.0 * f) as i32).min(256) } else { 0 };
+-    core::array::from_fn(|i| ((2 * x[i] + 1) * (2 * s + 1)) >> 10)
++    ((x + x + i32x4::splat(1)) * i32x4::splat(2 * s + 1)) >> 10
+ }
+ 
+ /// `(l x m) >> 10` of two colour factors (`GELightColorProduct`).
+-fn colour_product(l: [i32; 4], m: [i32; 4]) -> [i32; 4] {
+-    core::array::from_fn(|i| (l[i] * m[i]) >> 10)
++#[inline(always)]
++fn colour_product(l: i32x4, m: i32x4) -> i32x4 {
++    (l * m) >> 10
+ }
+ 
+ const DIRECTIONAL: u32 = 0;
+@@ -256,9 +260,9 @@ struct Light {
+     spot_rsqrt: f32,
+     spot_cutoff: f32,
+     spot_exponent: f32,
+-    ambient_factor: [i32; 4],
+-    diffuse_factor: [i32; 4],
+-    specular_factor: [i32; 4],
++    ambient_factor: i32x4,
++    diffuse_factor: i32x4,
++    specular_factor: i32x4,
+ }
+ 
+ /// One draw's lighting state (`Lighting::ComputeState`).
+@@ -267,11 +271,11 @@ pub struct Lights {
+     colour_for_ambient: bool,
+     colour_for_diffuse: bool,
+     colour_for_specular: bool,
+-    material_ambient: [i32; 4],
+-    material_diffuse: [i32; 4],
+-    material_specular: [i32; 4],
+-    base_ambient: [i32; 4],
+-    emissive: [i32; 4],
++    material_ambient: i32x4,
++    material_diffuse: i32x4,
++    material_specular: i32x4,
++    base_ambient: i32x4,
++    emissive: i32x4,
+     specular_exponent: f32,
+     view_direction: [f32; 3],
+     world: [f32; 12],
+@@ -301,11 +305,11 @@ impl Lights {
+             colour_for_ambient: false,
+             colour_for_diffuse: false,
+             colour_for_specular: false,
+-            material_ambient: [0; 4],
+-            material_diffuse: [0; 4],
+-            material_specular: [0; 4],
++            material_ambient: i32x4::splat(0),
++            material_diffuse: i32x4::splat(0),
++            material_specular: i32x4::splat(0),
+             base_ambient: factor((ge.used(0x5c) & 0xFF_FFFF) | ((ge.used(0x5d) & 255) << 24)),
+-            emissive: core::array::from_fn(|i| ((ge.used(0x54) >> (8 * i)) & 255) as i32 & if i < 3 { 255 } else { 0 }),
++            emissive: i32x4::from_array((ge.used(0x54) & 0xFF_FFFF).to_le_bytes().map(i32::from)),
+             specular_exponent: 0.0,
+             view_direction: [0.0, 0.0, 1.0],
+             world: ge.matrices.world,
+@@ -521,8 +525,8 @@ impl Lights {
+         let (world_normal, normal_rsqrt) = if self.uses_normal { self.world_normal::<A>(normal) } else { ([0.0; 3], 1.0) };
+         let material_ambient = if self.colour_for_ambient { vertex } else { self.material_ambient };
+         let ambient = colour_product(material_ambient, self.base_ambient);
+-        let mut final_colour: [i32; 4] = core::array::from_fn(|i| self.emissive[i] + ambient[i]);
+-        let mut specular_colour = [0i32; 4];
++        let mut final_colour = self.emissive + ambient;
++        let mut specular_colour = i32x4::splat(0);
+ 
+         for light in &self.lights {
+             if !light.enabled {
+@@ -563,7 +567,7 @@ impl Lights {
+                     spot = 0.0;
+                 }
+             }
+-            let scale_att_spot = |mut c: [i32; 4]| {
++            let scale_att_spot = |mut c: i32x4| {
+                 if attenuation < 1.0 {
+                     c = scale(c, attenuation);
+                 }
+@@ -573,10 +577,7 @@ impl Lights {
+                 c
+             };
+             if light.ambient {
+-                let value = scale_att_spot(colour_product(light.ambient_factor, material_ambient));
+-                for i in 0..4 {
+-                    final_colour[i] += value[i];
+-                }
++                final_colour += scale_att_spot(colour_product(light.ambient_factor, material_ambient));
+             }
+             let mut diffuse_factor = 0.0f32;
+             if light.diffuse || light.specular {
+@@ -587,10 +588,7 @@ impl Lights {
+             }
+             if light.diffuse {
+                 let material = if self.colour_for_diffuse { vertex } else { self.material_diffuse };
+-                let value = scale_att_spot(scale(colour_product(light.diffuse_factor, material), diffuse_factor));
+-                for i in 0..4 {
+-                    final_colour[i] += value[i];
+-                }
++                final_colour += scale_att_spot(scale(colour_product(light.diffuse_factor, material), diffuse_factor));
+             }
+             if light.specular && diffuse_factor >= 0.0 {
+                 let mut half: [f32; 3] = core::array::from_fn(|i| A::cut(A::add(l[i], self.view_direction[i])));
+@@ -601,20 +599,15 @@ impl Lights {
+                 let specular = A::pow(normal_dot::<A>(half, world_normal, normal_rsqrt), self.specular_exponent);
+                 if specular > 0.0 {
+                     let material = if self.colour_for_specular { vertex } else { self.material_specular };
+-                    let value = scale_att_spot(scale(colour_product(light.specular_factor, material), specular));
+-                    for i in 0..4 {
+-                        specular_colour[i] += value[i];
+-                    }
++                    specular_colour += scale_att_spot(scale(colour_product(light.specular_factor, material), specular));
+                 }
+             }
+         }
+         if !self.separate_specular {
+-            for i in 0..3 {
+-                final_colour[i] += specular_colour[i];
+-            }
++            final_colour += specular_colour * i32x4::from_array([1, 1, 1, 0]);
+         }
+-        let pack = |c: &[i32]| c.iter().rev().fold(0u32, |packed, &c| packed << 8 | c.clamp(0, 255) as u32);
+-        (pack(&final_colour), if self.separate_specular { pack(&specular_colour[..3]) } else { 0 })
++        let pack = |c: i32x4| u32::from_le_bytes(c.simd_clamp(i32x4::splat(0), i32x4::splat(255)).to_array().map(|c| c as u8));
++        (pack(final_colour), if self.separate_specular { pack(specular_colour) & 0xFF_FFFF } else { 0 })
+     }
+ }
+ 
+-- 
+2.43.0
+
+
+From 0d3573e41282a3556dece80c68eee33e56d36673 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 19:08:30 +0000
+Subject: [PATCH 2/2] Less work for each draw that brings its own matrix and
+ texture
+
+The kept textures are looked through sixteen at a time, the view and the
+projection are taken apart once, and the bits each register uses are a table.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PY6CdfBNk2cAJL3Gn5uum2
+---
+ src/ge.rs   | 42 +++++++++++++++++++++++++++++-------------
+ src/kept.rs | 13 ++++++++++++-
+ 2 files changed, 41 insertions(+), 14 deletions(-)
+
+diff --git a/src/ge.rs b/src/ge.rs
+index b4f16d7..03f0b42 100644
+--- a/src/ge.rs
++++ b/src/ge.rs
+@@ -374,9 +374,9 @@ impl Textures {
+         let key = kept::Key { registers, palette: self.palette_digest(ge) };
+         let now = (self.kept.now, vram.written());
+         let mut bytes = None;
+-        let mut at = self.kept.next(&key, 0);
+-        while let Some(i) = at {
+-            at = self.kept.next(&key, i+1);
++        let mut from = 0;
++        while let Some(i) = self.kept.next(&key, from) {
++            from = i+1;
+             let entry = self.kept.entry(i);
+             let (sources, count) = (entry.sources.0, entry.sources.1);
+             let sources = &sources[..count];
+@@ -700,6 +700,9 @@ struct Derived {
+     light_count: Option<(u32, u32, bool, bool)>,
+     /// The world, view and projection matrices these are of.
+     matrices: Option<[u32; 40]>,
++    /// The view and the projection matrix taken apart, if they can be: a
++    /// scene keeps them while each thing in it has a world matrix of its own.
++    apart: [Option<gesimd::Matrix>; 2],
+     combined: [f32; 16],
+     unpacked: Option<gesimd::Matrix>,
+     view_world: [f32; 16],
+@@ -718,15 +721,19 @@ fn same<const N: usize>(a: &[u32; N], b: &[u32; N]) -> bool {
+     a.iter().zip(b).fold(0, |all, (a, b)| all | (a ^ b)) == 0
+ }
+ impl Derived {
+-    const NONE: Self = Self { matrix_count: None, light_count: None, matrices: None, combined: [0.0; 16], unpacked: None, view_world: [0.0; 16], lit: None, lights: None };
++    const NONE: Self = Self { matrix_count: None, light_count: None, matrices: None, apart: [None; 2], combined: [0.0; 16], unpacked: None, view_world: [0.0; 16], lit: None, lights: None };
+     fn transform(&mut self, ge: &GeState) {
+         let (m, count) = (&ge.matrices, Some(ge.matrix_generation()));
+         if self.matrix_count == count { return }
+         self.matrix_count = count;
+         let mut now = [0; 40];
+         for (to, v) in now.iter_mut().zip(m.world.iter().chain(&m.view).chain(&m.projection)) { *to = v.to_bits(); }
+-        if self.matrices.as_ref().is_some_and(|was| same(was, &now)) { return }
+-        (self.combined, self.view_world) = transform_matrices(&m.world, &m.view, &m.projection);
++        let changed = |part: core::ops::Range<usize>| self.matrices.as_ref().is_none_or(|was| was[part.clone()] != now[part]);
++        let (view, projection) = (changed(12..24), changed(24..40));
++        if !view && !projection && !changed(0..12) { return }
++        if view { self.apart[0] = gesimd::Matrix::of(&affine(&m.view)); }
++        if projection { self.apart[1] = gesimd::Matrix::of(&m.projection); }
++        (self.combined, self.view_world) = transform_matrices(&m.world, &m.view, &m.projection, &self.apart);
+         self.unpacked = gesimd::Matrix::of(&self.combined);
+         self.matrices = Some(now);
+     }
+@@ -1119,7 +1126,7 @@ impl Kept {
+ 
+ /// The bits of a register the GE has a use for (PPSSPP GPU/GPUState.h). Games
+ /// leave others set, and they change nothing.
+-fn used_bits(opcode: u8) -> u32 {
++const fn bits_in_use(opcode: u8) -> u32 {
+     match opcode {
+         0x17..=0x28 | 0x38 | 0x50 | 0x51 | 0x5e | 0x9b | 0xe7 | 0xea => 1,
+         0x2a => 0x7f,
+@@ -1145,6 +1152,14 @@ fn used_bits(opcode: u8) -> u32 {
+         _ => 0xff_ffff,
+     }
+ }
++static USED_BITS: [u32;256] = {
++    let mut bits = [0;256];
++    let mut opcode = 0;
++    while opcode < 256 { bits[opcode] = bits_in_use(opcode as u8); opcode += 1; }
++    bits
++};
++#[inline(always)]
++fn used_bits(opcode: u8) -> u32 { USED_BITS[opcode as usize] }
+ 
+ /// A register as the GE reads it: the bits it has a use for.
+ pub(crate) trait UsedBits { fn used(&self, opcode: u8) -> u32; }
+@@ -3378,13 +3393,13 @@ fn affine(a: &[f32; 12]) -> [f32; 16] {
+     out
+ }
+ 
+-fn transform_matrices(world: &[f32; 12], view: &[f32; 12], projection: &[f32; 16]) -> ([f32; 16], [f32; 16]) {
++/// `apart`: the view and the projection as `gesimd::Matrix::of` has them.
++fn transform_matrices(world: &[f32; 12], view: &[f32; 12], projection: &[f32; 16], apart: &[Option<gesimd::Matrix>; 2]) -> ([f32; 16], [f32; 16]) {
+     // GE multiplication truncates at every matrix product. A cached
+     // view × projection changes results by regrouping the operands.
+-    let view = affine(view);
+-    let world_view = gesimd::Matrix::of(&view).and_then(|m| m.combined(&affine(world)))
+-        .unwrap_or_else(|| combine_affine_fast(world, &view));
+-    let combined = gesimd::Matrix::of(projection).and_then(|m| m.combined(&world_view))
++    let world_view = apart[0].as_ref().and_then(|m| m.combined(&affine(world)))
++        .unwrap_or_else(|| combine_affine_fast(world, &affine(view)));
++    let combined = apart[1].as_ref().and_then(|m| m.combined(&world_view))
+         .unwrap_or_else(|| ge_math::combine(&world_view, projection));
+     (combined, world_view)
+ }
+@@ -6756,7 +6771,8 @@ mod tests {
+         view[9] = -65536.;
+         let mut projection = affine(&world);
+         projection[12] = 1.;
+-        let (combined, world_view) = transform_matrices(&world, &view, &projection);
++        let apart = [gesimd::Matrix::of(&affine(&view)), gesimd::Matrix::of(&projection)];
++        let (combined, world_view) = transform_matrices(&world, &view, &projection, &apart);
+         assert_eq!(world_view[12], 0.);
+         assert_eq!(combined[12], 1.);
+         assert_ne!(combine_affine_fast(&world, &combine_affine_fast(&view, &projection))[12], combined[12]);
+diff --git a/src/kept.rs b/src/kept.rs
+index c2685b3..467612a 100644
+--- a/src/kept.rs
++++ b/src/kept.rs
+@@ -6,6 +6,7 @@
+ //! part of the palette it can reach and a digest of its bytes. The texels are
+ //! with the backend, under the decode's serial number.
+ // SPDX-License-Identifier: GPL-3.0-or-later
++use core::simd::{cmp::SimdPartialEq, u32x4};
+ use super::{free, malloc};
+ 
+ /// Four sums of every fourth word each. No step loses anything, so bytes that
+@@ -73,7 +74,17 @@ impl Kept {
+     /// The first entry from `from` on for this key: where it is.
+     pub(crate) fn next(&self, key: &Key, from: usize) -> Option<usize> {
+         let short = key.short();
+-        (from..COUNT).find(|&i| self.short[i] == short && unsafe { (*self.entries.add(i)).key == *key })
++        let mut at = from;
++        while at < COUNT {
++            // Sixteen in one look, once at a multiple of it.
++            if at%16 == 0 {
++                let some = |k: usize| u32x4::from_slice(&self.short[at+k..at+k+4]).simd_eq(u32x4::splat(short));
++                if !(some(0) | some(4) | some(8) | some(12)).any() { at += 16; continue }
++            }
++            if self.short[at] == short && unsafe { (*self.entries.add(at)).key == *key } { return Some(at) }
++            at += 1;
++        }
++        None
+     }
+     pub(crate) fn entry(&mut self, at: usize) -> &mut Entry {
+         assert!(self.short[at] != 0);
+-- 
+2.43.0
+
