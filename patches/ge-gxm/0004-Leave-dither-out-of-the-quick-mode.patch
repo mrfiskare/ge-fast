@@ -1,0 +1,28 @@
+From 630a40b5007166ef691944b5c8735a313f3c4e43 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 02:52:19 +0000
+Subject: [PATCH 4/4] Leave dither out of the quick mode
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PY6CdfBNk2cAJL3Gn5uum2
+---
+ src/gxm.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/gxm.c b/src/gxm.c
+index ed25ca1..8edcae7 100644
+--- a/src/gxm.c
++++ b/src/gxm.c
+@@ -1142,7 +1142,8 @@ static unsigned simple_program(const GeRaster *r, unsigned writes_depth) {
+ typedef struct { float uniforms[QUICK_UNIFORMS][4]; unsigned program, linear, height; SceGxmBlendInfo blend; } Quick;
+ static int quick_state(const GeGxm *g, const GeRaster *r, Quick *q) {
+     const float (*p)[4] = r->pixel;
+-    if (p[16][3] != 0 || p[12][0] != 0 || p[12][2] >= 0 || p[5][3] + p[6][3] > 0
++    /* Dither only hides the steps of a 16-bit buffer, which this has not. */
++    if (p[16][3] != 0 || p[12][2] >= 0 || p[5][3] + p[6][3] > 0
+         || p[7][0] != 0 || p[7][1] != 0 || p[7][2] != 0 || (p[7][3] != 255 && p[7][3] != 0)
+         || p[14][0] > 0 || p[14][1] < 255 || p[14][2] < 0 || p[13][3] != 255) return 0;
+     memset(q, 0, sizeof *q);
+-- 
+2.43.0
+
