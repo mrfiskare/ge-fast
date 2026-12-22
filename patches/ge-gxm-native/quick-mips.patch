@@ -1,4 +1,4 @@
-Mip levels for the quick mode. Apply with git apply after quick-mode.patch; the resulting tree is 14aed1a1a4eeea68ec5bfb5b214625a0e03f717a.
+Mip levels for the quick mode. Apply with git apply after quick-mode.patch; the resulting tree is 306311622e5f58cc98d1e7fd5f37a74fb5d0d9db.
 
 diff --git a/src/ge.rs b/src/ge.rs
 index b30327f..68e57ff 100644
@@ -61,7 +61,7 @@ index b30327f..68e57ff 100644
                          continue;
                      }
 diff --git a/src/gxm.c b/src/gxm.c
-index e7066ca..ac96b13 100644
+index 32161c2..b8d81f2 100644
 --- a/src/gxm.c
 +++ b/src/gxm.c
 @@ -34,7 +34,7 @@ static const struct { const char *name; float value[4]; } blend_state[] = {
@@ -135,7 +135,7 @@ index e7066ca..ac96b13 100644
          g->work.texture_bytes += size;
          ++g->work.textures;
      }
-@@ -654,7 +681,7 @@ static int flush_batch(GeGxm *g) {
+@@ -657,7 +684,7 @@ static int flush_batch(GeGxm *g) {
      if (!rc && (!held || g->state.texels != g->batch.texels
          || g->state.texture_width != g->batch.texture_width
          || g->state.texture_height != g->batch.texture_height
@@ -144,7 +144,7 @@ index e7066ca..ac96b13 100644
          SceGxmTexture t;
          rc = texture_init(&t, g->batch.texels, g->batch.palette, g->batch.texture_width, g->batch.texture_height,
              g->batch.texture_wrap, 0);
-@@ -664,7 +691,7 @@ static int flush_batch(GeGxm *g) {
+@@ -667,7 +694,7 @@ static int flush_batch(GeGxm *g) {
              g->state.texture_width = g->batch.texture_width;
              g->state.texture_height = g->batch.texture_height;
              g->state.texture_wrap = g->batch.texture_wrap;
@@ -153,7 +153,7 @@ index e7066ca..ac96b13 100644
          }
      }
      if (!rc && !g->state.wvp_set) {
-@@ -1270,7 +1297,7 @@ static int is_fast_opaque(const GeVertex *v, uint32_t count, const GeRaster *r)
+@@ -1273,7 +1300,7 @@ static int is_fast_opaque(const GeVertex *v, uint32_t count, const GeRaster *r)
  /* How the quick mode draws this: which program (1 textured, 2 tested), the
   * texture, and for the quick programs, their uniforms and how GXM blends what
   * they return. */
@@ -162,7 +162,7 @@ index e7066ca..ac96b13 100644
  /* Whether the sampler can give a quick program this draw's texture. */
  static int quick_texture(const GeVertex *v, uint32_t count, const GeRaster *r, Quick *q) {
      const float (*p)[4] = r->pixel;
-@@ -1296,6 +1323,30 @@ static int quick_texture(const GeVertex *v, uint32_t count, const GeRaster *r, Q
+@@ -1299,6 +1326,30 @@ static int quick_texture(const GeVertex *v, uint32_t count, const GeRaster *r, Q
      q->linear = r->filter >> 8 & 1;
      return 1;
  }
@@ -193,7 +193,7 @@ index e7066ca..ac96b13 100644
  /* Whether a quick program can do the rest with the state GXM has. */
  static int quick_state(const GeGxm *g, const GeRaster *r, Quick *q) {
      const float (*p)[4] = r->pixel;
-@@ -1737,10 +1788,13 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1740,10 +1791,13 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
      if (g->quick && r->shader==3) {
          if (quick_texture(vertices, count, r, &quick)) {
              unsigned sampled = quick.program;
@@ -208,7 +208,7 @@ index e7066ca..ac96b13 100644
              fragment = r->pixel[23][1]<0 ? 10 : 7;
          }
      } else if (r->shader==3) {
-@@ -1854,9 +1908,10 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1857,9 +1911,10 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
          if (textured && !feedback && !kept) { g->last_texture = r->texture; g->last_serial = r->texture_serial; }
          const void *texels = kept ? kept_texels : g->arena + offset;
          unsigned shown = quick.height ? quick.height : height;
@@ -220,7 +220,7 @@ index e7066ca..ac96b13 100644
          SceGxmTexture t;
          int rc = 0;
          if (!bound) {
-@@ -1877,14 +1932,22 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1880,14 +1935,22 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
              if (!rc) rc = sceGxmTextureSetMagFilter(&t, filter);
              if (!rc) rc = sceGxmTextureSetUAddrMode(&t, SCE_GXM_TEXTURE_ADDR_CLAMP);
              if (!rc) rc = sceGxmTextureSetVAddrMode(&t, SCE_GXM_TEXTURE_ADDR_CLAMP);

@@ -1,5 +1,5 @@
-Quick mode and direct fragment uniforms for ge-gxm 8ff610d (claude/project-thread-zqibn4).
-Apply with git apply; the resulting tree is 16a65873fbcf6c4e2fab347f1ec0241015bf16e1.
+Quick mode and direct fragment uniforms for ge-gxm c704535 (claude/project-thread-zqibn4).
+Apply with git apply; the resulting tree is a68f38c87aca8f1bbb43d758bf18fd51995345c8.
 
 diff --git a/app/gpu.c b/app/gpu.c
 index 20a10b9..5eebdad 100644
@@ -468,7 +468,7 @@ index ed88adf..b30327f 100644
          let mut r = Rig::new();
          let mut list = vec![0x1008_0000];
 diff --git a/src/gxm.c b/src/gxm.c
-index a04c353..e7066ca 100644
+index b319521..32161c2 100644
 --- a/src/gxm.c
 +++ b/src/gxm.c
 @@ -11,6 +11,11 @@ enum { BATCH_MAX_TRIS = 256, INDEX_COUNT = BATCH_MAX_TRIS * 3, INDEX_BYTES = IND
@@ -618,7 +618,7 @@ index a04c353..e7066ca 100644
          if (g->ring.of[i] > g->ring.largest) g->ring.largest = g->ring.of[i];
      }
      for (unsigned i = 0; i < INDEX_COUNT; ++i) ((uint16_t *)g->arena)[i] = i;
-@@ -541,12 +585,14 @@ static void context(GeGxm *g, unsigned s) {
+@@ -544,12 +588,14 @@ static void context(GeGxm *g, unsigned s) {
  }
  
  /* The program fetches texels itself, mip levels included. */
@@ -636,7 +636,7 @@ index a04c353..e7066ca 100644
      if (!rc) rc = sceGxmTextureSetUAddrMode(t, wrap & 1 ? SCE_GXM_TEXTURE_ADDR_CLAMP : SCE_GXM_TEXTURE_ADDR_REPEAT);
      if (!rc) rc = sceGxmTextureSetVAddrMode(t, wrap & 0x100 ? SCE_GXM_TEXTURE_ADDR_CLAMP : SCE_GXM_TEXTURE_ADDR_REPEAT);
      return rc;
-@@ -608,16 +654,17 @@ static int flush_batch(GeGxm *g) {
+@@ -611,16 +657,17 @@ static int flush_batch(GeGxm *g) {
      if (!rc && (!held || g->state.texels != g->batch.texels
          || g->state.texture_width != g->batch.texture_width
          || g->state.texture_height != g->batch.texture_height
@@ -656,7 +656,7 @@ index a04c353..e7066ca 100644
          }
      }
      if (!rc && !g->state.wvp_set) {
-@@ -739,6 +786,8 @@ static int end(GeGxm *g) {
+@@ -742,6 +789,8 @@ static int end(GeGxm *g) {
  void ge_gxm_set_clock(GeGxm *g, uint32_t (*now)(void)) { if (g) g->clock = now; }
  void ge_gxm_work(const GeGxm *g, GeGxmWork *out) { if (g && out) *out = g->work; }
  
@@ -665,7 +665,7 @@ index a04c353..e7066ca 100644
  void ge_gxm_set_notification(GeGxm *g, volatile uint32_t *slot) {
      if (!g || !slot) return;
      end(g);
-@@ -895,7 +944,7 @@ static int copy_quad_rows(GeGxm *g, const SceGxmTexture *t, unsigned width, unsi
+@@ -898,7 +947,7 @@ static int copy_quad_rows(GeGxm *g, const SceGxmTexture *t, unsigned width, unsi
      if (!rc) rc = sceGxmSetVertexUniformBuffer(g->ctx, 1, g->arena + INDEX_BYTES);
      if (!rc) rc = uniforms(g, 7, &f);
      for (unsigned i = 0; i < PIXEL && !rc; ++i)
@@ -674,7 +674,7 @@ index a04c353..e7066ca 100644
      return rc ? rc : quad_rows(g, 3, width, row0, row1, u, v*row0/height, v*row1/height);
  }
  /* Fast full-surface RGBA copy quad for CPU readback (`copy_out`). Uses the
-@@ -1218,6 +1267,146 @@ static int is_fast_opaque(const GeVertex *v, uint32_t count, const GeRaster *r)
+@@ -1221,6 +1270,146 @@ static int is_fast_opaque(const GeVertex *v, uint32_t count, const GeRaster *r)
      return 1;
  }
  
@@ -821,7 +821,7 @@ index a04c353..e7066ca 100644
  static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaster *r) {
      Submission *s = p;
      GeGxm *g = s->g;
-@@ -1362,7 +1551,7 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1365,7 +1554,7 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
       * invalidates a newly allocated texture or drains mid-draw. */
      unsigned fast_opaque_cached = 0;
      unsigned fast_writes_depth = 0;
@@ -830,7 +830,7 @@ index a04c353..e7066ca 100644
          && !(g->aside.valid && same_buffer(&g->aside.of, &r->target))) {
          fast_opaque_cached = is_fast_opaque(vertices, count, r) ? 2u : 1u;
      }
-@@ -1541,7 +1730,20 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1544,7 +1733,20 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
      unsigned fragment = advanced ? 4+r->frame_read : r->frame_read ? 3 : !r->color_write ? 0 : textured ? 2 : 1;
      if (planes) fragment=6;
      unsigned fast_opaque = 0;
@@ -852,7 +852,7 @@ index a04c353..e7066ca 100644
          unsigned writes_depth = (fast_opaque_cached == 2u) ? fast_writes_depth : (unsigned)slopes(vertices, count, r);
          fast_opaque = fast_opaque_cached ? (fast_opaque_cached == 2u) : is_fast_opaque(vertices, count, r);
          if (fast_opaque) {
-@@ -1651,9 +1853,10 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1654,9 +1856,10 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
          }
          if (textured && !feedback && !kept) { g->last_texture = r->texture; g->last_serial = r->texture_serial; }
          const void *texels = kept ? kept_texels : g->arena + offset;
@@ -865,7 +865,7 @@ index a04c353..e7066ca 100644
          SceGxmTexture t;
          int rc = 0;
          if (!bound) {
-@@ -1667,19 +1870,21 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1670,19 +1873,21 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
              rc = sceGxmTextureInitLinearStrided(&t,
                  (uint32_t *)drawn + (uint64_t)r->source_row*feedback*pitch + r->source_column*feedback,
                  SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, width*feedback, height*feedback, pitch*4);
@@ -890,7 +890,7 @@ index a04c353..e7066ca 100644
              }
          }
          static const float white[] = {1,1,1,1};
-@@ -1717,7 +1922,17 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1720,7 +1925,17 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
          if (!rc) g->state.wvp_set = 1;
          if (rc) return rc;
      }
@@ -909,7 +909,7 @@ index a04c353..e7066ca 100644
          unsigned factor = feedback ? feedback : 1;
          float size_w = (feedback || (textured && r->texture_levels == 1) ? r->pixel[0][0] : textured ? r->texture_width : 8) * factor;
          float size_h = (feedback || (textured && r->texture_levels == 1) ? r->pixel[0][1] : textured ? r->texture_height : 1) * factor;
-@@ -1739,12 +1954,12 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1742,12 +1957,12 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
                  u_tri[6][0] = r->pixel[27][0]; u_tri[6][1] = r->pixel[27][1]; u_tri[6][2] = r->pixel[27][2]; u_tri[6][3] = r->pixel[25][0];
                  u_tri[7][0] = r->pixel[28][0]; u_tri[7][1] = r->pixel[28][1]; u_tri[7][2] = r->pixel[28][2]; u_tri[7][3] = r->pixel[25][1];
                  u_tri[8][0] = r->pixel[25][2]; u_tri[8][1] = r->pixel[26][0]; u_tri[8][2] = r->pixel[26][1]; u_tri[8][3] = r->pixel[26][2];
@@ -924,7 +924,7 @@ index a04c353..e7066ca 100644
              }
              if (rc) return rc;
              g->state.pixels = 0;
-@@ -1760,13 +1975,14 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1763,13 +1978,14 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
              pixel[15][3]=pixel[18][0]==0;
              pixel[0][0]=size_w;
              pixel[0][1]=size_h;
