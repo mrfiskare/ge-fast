@@ -1,0 +1,77 @@
+From 342c6a4ecc882aa7e9487b03676cc5bb5971da8e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 04:02:32 +0000
+Subject: [PATCH] Let GXM blend quick draws that also write a stencil of 0
+
+Both wanted the one alpha a program returns, but GXM can make a 0 itself. So
+can it for a fixed source of black, next to a factor of the source's colour.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PY6CdfBNk2cAJL3Gn5uum2
+---
+ include/ge_gxm.h |  2 +-
+ src/gxm.c        | 16 ++++++++++++----
+ 2 files changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/include/ge_gxm.h b/include/ge_gxm.h
+index 6230897..f34a8cd 100644
+--- a/include/ge_gxm.h
++++ b/include/ge_gxm.h
+@@ -57,7 +57,7 @@ void ge_gxm_forget(GeGxm *);
+  * synchronous ge_gxm_end / ge_gxm_pixels path used by standalone callers). */
+ /* Trades the GE's exact pixels for speed and for detail at the target's own
+  * resolution; pass the same to ge_quick. Draws that need more of the GE than
+- * this has are drawn exactly. Not while a scene is open. */
++ * GXM has get a longer program. Not while a scene is open. */
+ void ge_gxm_set_quick(GeGxm *, int quick);
+ /* Directs GPU completion notifications to a caller-owned word in GXM's
+  * notification region (must be initialized to 0 before first use). */
+diff --git a/src/gxm.c b/src/gxm.c
+index a182aab..d12cc3e 100644
+--- a/src/gxm.c
++++ b/src/gxm.c
+@@ -1163,7 +1163,12 @@ static int quick_state(const GeGxm *g, const GeRaster *r, Quick *q) {
+             else if (from < 10) return 0;
+             else for (unsigned i = 0; i < 3; ++i) u[4][i] = p[5][i]/255;
+             if (to < 2) {
+-                if (from >= 10 && !white) return 0;
++                /* The fixed source is in the colour that this factor takes. */
++                if (from >= 10 && !white) {
++                    if (p[5][0] != 0 || p[5][1] != 0 || p[5][2] != 0) return 0;
++                    source = SCE_GXM_BLEND_FACTOR_ZERO;
++                    for (unsigned i = 0; i < 3; ++i) u[4][i] = 1;
++                }
+                 target = to ? SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_COLOR : SCE_GXM_BLEND_FACTOR_SRC_COLOR;
+             } else if (to < 4) { target = to & 1 ? SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : SCE_GXM_BLEND_FACTOR_SRC_ALPHA; alpha_used = 1; }
+             else if (to < 10) return 0;
+@@ -1190,13 +1195,15 @@ static int quick_state(const GeGxm *g, const GeRaster *r, Quick *q) {
+         float op = p[15][0];
+         unsigned opaque = p[24][1] > 0 && p[24][0] == 0;
+         if (op > 2 || op == 0) return 0;
+-        if (op > 0 || opaque) {
++        unsigned zero = !opaque && (op == 1 || (op == 2 && p[15][1] == 0));
++        if (alpha_used && zero) { /* GXM makes the 0 itself. */
++        } else if (op > 0 || opaque) {
+             if (alpha_used) return 0;
+             u[2][1] = 0; u[2][2] = opaque ? 1 : op == 2 ? p[15][1]/255 : 0;
+         }
+         if (p[4][3] > 0) {
+             q->blend.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+-            q->blend.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
++            q->blend.alphaSrc = zero ? SCE_GXM_BLEND_FACTOR_ZERO : SCE_GXM_BLEND_FACTOR_ONE;
+             q->blend.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+         }
+     }
+@@ -1207,7 +1214,8 @@ static int quick_state(const GeGxm *g, const GeRaster *r, Quick *q) {
+ static unsigned quick_program(GeGxm *g, const Quick *q) {
+     const SceGxmBlendInfo *b = &q->blend;
+     uint32_t key = q->program | (uint32_t)b->colorMask << 2 | (uint32_t)b->colorFunc << 6 | (uint32_t)b->alphaFunc << 10
+-        | (uint32_t)b->colorSrc << 14 | (uint32_t)b->colorDst << 18;
++        | (uint32_t)b->colorSrc << 14 | (uint32_t)b->colorDst << 18
++        | (uint32_t)b->alphaSrc << 22;
+     for (unsigned i = 0; i < g->quick_count; ++i) if (g->quick_keys[i] == key) return g->fs[QUICK + i] ? QUICK + i : 0;
+     if (g->quick_count == QUICK_COUNT) return 0;
+     unsigned at = g->quick_count;
+-- 
+2.43.0
+
