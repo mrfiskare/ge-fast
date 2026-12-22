@@ -1,7 +1,7 @@
 From bc2269b6e2915412296a1c9d02f18931c3c8ecca Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 19:06:29 +0000
-Subject: [PATCH 1/7] Skin a mesh's vertices once, and light them with whole
+Subject: [PATCH 1/8] Skin a mesh's vertices once, and light them with whole
  colours at a time
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -286,7 +286,7 @@ index 4a8c060..2e52d08 100644
 From 0d3573e41282a3556dece80c68eee33e56d36673 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 19:08:30 +0000
-Subject: [PATCH 2/7] Less work for each draw that brings its own matrix and
+Subject: [PATCH 2/8] Less work for each draw that brings its own matrix and
  texture
 
 The kept textures are looked through sixteen at a time, the view and the
@@ -440,7 +440,7 @@ index c2685b3..467612a 100644
 From 789bc3bc1b1d398002d72f32bddde4aac7a31dfa Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 19:25:34 +0000
-Subject: [PATCH 3/7] Take less work to set up a draw
+Subject: [PATCH 3/8] Take less work to set up a draw
 
 Commands that only set a register skip the rest of the interpreter, and are
 checked with a table. A kept texture is looked for where its key was found
@@ -767,7 +767,7 @@ index 13a9c3e..3c33961 100644
 From a145e51e009a5f41be2eab8ea80ca5ad90193019 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 19:25:34 +0000
-Subject: [PATCH 4/7] End a quick mesh's batch where it reads a drawn buffer
+Subject: [PATCH 4/8] End a quick mesh's batch where it reads a drawn buffer
  otherwise
 
 One triangle that samples past the buffer's end had the whole batch read from
@@ -830,7 +830,7 @@ index 3dad982..4c0a486 100644
 From 4c604336fc8e60b8635cfda9a03265678623266c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 19:25:35 +0000
-Subject: [PATCH 5/7] Let the texture cache wait for video memory too
+Subject: [PATCH 5/8] Let the texture cache wait for video memory too
 
 A kept texture's bytes in video memory went through the cache at every draw.
 They change only where a buffer is written back or a transfer goes, so the
@@ -1500,7 +1500,7 @@ index 4a9fb5d..dbd2db9 100644
 From 3327d2725679cd43316adb0644492d98588884ce Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 19:34:36 +0000
-Subject: [PATCH 6/7] Remember which textures no buffer holds
+Subject: [PATCH 6/8] Remember which textures no buffer holds
 
 Every draw with a texture in video memory looked through the drawn buffers'
 blocks for it, a tenth of the front end's work in a God of War level. The
@@ -1603,7 +1603,7 @@ index dbd2db9..09536ea 100644
 From 0b32c10d567d0f8ad5f8348b0f1c00e2eda0a8b8 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 19:46:46 +0000
-Subject: [PATCH 7/7] Remember which buffer holds a texture
+Subject: [PATCH 7/8] Remember which buffer holds a texture
 
 Every draw asks which drawn buffer holds its texture. The answer stays the same
 until a buffer is claimed or a list starts, so it is kept for textures that at
@@ -1677,6 +1677,170 @@ index 09536ea..b41f04a 100644
      #[test]
      fn a_texture_is_a_buffers_as_soon_as_one_has_drawn_it() {
          let (mut screen, mut vram) = (Screen::new(), Vram::new());
+-- 
+2.43.0
+
+
+From 6d1daa2bb1ca5d6e83d871f8f6c8ac6bcf608afb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 19:51:37 +0000
+Subject: [PATCH 8/8] Copy and clear memory 32 bytes at a time
+
+Without std, Rust's copies and clears are compiler_builtins' own on the Vita:
+a word at a time, or a byte where source and destination are not aligned
+alike. They are weak symbols, so NEON versions take their place in the front
+end and whatever else is linked with it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PY6CdfBNk2cAJL3Gn5uum2
+---
+ src/copy.rs | 123 ++++++++++++++++++++++++++++++++++++++++++++++++++++
+ src/ge.rs   |   2 +
+ 2 files changed, 125 insertions(+)
+ create mode 100644 src/copy.rs
+
+diff --git a/src/copy.rs b/src/copy.rs
+new file mode 100644
+index 0000000..d5fce68
+--- /dev/null
++++ b/src/copy.rs
+@@ -0,0 +1,123 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! Moving memory. For copies and clears Rust calls the ARM EABI's functions,
++//! and without std its own versions of those go a word at a time, or a byte.
++//! They are weak symbols, so these take their place: 32 bytes at a time.
++
++core::arch::global_asm!(r#"
++    .syntax unified
++    .thumb
++    .text
++    .macro GE_ENTRY name
++    .globl \name
++    .type \name, %function
++    .thumb_func
++\name:
++    .endm
++
++    @ r0: to, r1: from, r2: bytes. Nothing is read after a lower byte of it
++    @ has been written over, so that a move down may come here too.
++    .p2align 4
++GE_ENTRY __aeabi_memcpy
++GE_ENTRY __aeabi_memcpy4
++GE_ENTRY __aeabi_memcpy8
++.Lge_copy:
++    cmp r2, #16
++    blo 4f
++    @ The last 16 bytes go last, whatever of them has been moved before.
++    add r3, r1, r2
++    sub r3, r3, #16
++    add r12, r0, r2
++    sub r12, r12, #16
++    vld1.8 {{d20, d21}}, [r3]
++    subs r2, r2, #32
++    blo 2f
++1:  pld [r1, #160]
++    vld1.8 {{d16-d19}}, [r1]!
++    subs r2, r2, #32
++    vst1.8 {{d16-d19}}, [r0]!
++    bhs 1b
++2:  adds r2, r2, #32
++    beq 5f
++    cmp r2, #16
++    bls 3f
++    vld1.8 {{d16, d17}}, [r1]
++    vst1.8 {{d16, d17}}, [r0]
++3:  vst1.8 {{d20, d21}}, [r12]
++    bx lr
++4:  tst r2, #8
++    beq 6f
++    vld1.8 {{d16}}, [r1]!
++    vst1.8 {{d16}}, [r0]!
++6:  lsls r3, r2, #30
++    itt cs
++    ldrcs r12, [r1], #4
++    strcs r12, [r0], #4
++    itt mi
++    ldrhmi r12, [r1], #2
++    strhmi r12, [r0], #2
++    tst r2, #1
++    itt ne
++    ldrbne r3, [r1]
++    strbne r3, [r0]
++5:  bx lr
++
++    .p2align 4
++GE_ENTRY __aeabi_memmove
++GE_ENTRY __aeabi_memmove4
++GE_ENTRY __aeabi_memmove8
++    subs r3, r0, r1
++    cmp r3, r2
++    bhs .Lge_copy
++    @ Up, onto itself: from the end.
++    add r0, r0, r2
++    add r1, r1, r2
++    subs r2, r2, #16
++    blo 2f
++1:  sub r1, r1, #16
++    sub r0, r0, #16
++    vld1.8 {{d16, d17}}, [r1]
++    subs r2, r2, #16
++    vst1.8 {{d16, d17}}, [r0]
++    bhs 1b
++2:  adds r2, r2, #16
++    beq 4f
++3:  ldrb r3, [r1, #-1]!
++    subs r2, r2, #1
++    strb r3, [r0, #-1]!
++    bne 3b
++4:  bx lr
++
++    @ r0: to, r1: bytes, and of a set r2: the byte.
++    .p2align 4
++GE_ENTRY __aeabi_memclr
++GE_ENTRY __aeabi_memclr4
++GE_ENTRY __aeabi_memclr8
++    movs r2, #0
++GE_ENTRY __aeabi_memset
++GE_ENTRY __aeabi_memset4
++GE_ENTRY __aeabi_memset8
++    cmp r1, #16
++    blo 4f
++    vdup.8 q8, r2
++    vmov q9, q8
++    add r3, r0, r1
++    sub r3, r3, #16
++    subs r1, r1, #32
++    blo 2f
++1:  subs r1, r1, #32
++    vst1.8 {{d16-d19}}, [r0]!
++    bhs 1b
++2:  adds r1, r1, #32
++    beq 5f
++    cmp r1, #16
++    bls 3f
++    vst1.8 {{d16, d17}}, [r0]
++3:  vst1.8 {{d16, d17}}, [r3]
++    bx lr
++4:  cbz r1, 5f
++6:  strb r2, [r0], #1
++    subs r1, r1, #1
++    bne 6b
++5:  bx lr
++    .purgem GE_ENTRY
++"#);
+diff --git a/src/ge.rs b/src/ge.rs
+index 97b527c..ccb03a0 100644
+--- a/src/ge.rs
++++ b/src/ge.rs
+@@ -2,6 +2,8 @@
+ #![cfg_attr(target_os = "vita", no_std)]
+ #![feature(portable_simd, core_float_math)]
+ 
++#[cfg(all(target_os = "vita", target_feature = "neon"))]
++mod copy;
+ mod geclip;
+ mod kept;
+ mod room;
 -- 
 2.43.0
 
