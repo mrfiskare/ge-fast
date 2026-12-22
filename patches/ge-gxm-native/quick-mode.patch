@@ -1,11 +1,11 @@
-Quick mode and direct fragment uniforms for ge-gxm caee1eb (claude/project-thread-zqibn4).
-Apply with git apply; the resulting tree is c6ff5c04de437bb49b02aecd1ea7022148f8c54a.
+Quick mode and direct fragment uniforms for ge-gxm 8ff610d (claude/project-thread-zqibn4).
+Apply with git apply; the resulting tree is c649a2833c6bd3b361a725536c20164e841a8071.
 
 diff --git a/app/gpu.c b/app/gpu.c
-index 521500a..57ce860 100644
+index 20a10b9..5eebdad 100644
 --- a/app/gpu.c
 +++ b/app/gpu.c
-@@ -133,7 +133,7 @@ int gpu_init(void) {
+@@ -135,7 +135,7 @@ int gpu_init(void) {
          if (memory_error) return memory_error;
      }
      SceGxmShaderPatcherParams pp = {.hostAllocCallback=patch_alloc, .hostFreeCallback=patch_free,
@@ -14,7 +14,7 @@ index 521500a..57ce860 100644
      pp.bufferMem = alloc("ge-patch", pp.bufferMemSize, 0, NULL);
      pp.vertexUsseMem = alloc("ge-vusse", pp.vertexUsseMemSize, 1, &pp.vertexUsseOffset);
      pp.fragmentUsseMem = alloc("ge-fusse", pp.fragmentUsseMemSize, 2, &pp.fragmentUsseOffset);
-@@ -154,6 +154,10 @@ int gpu_init(void) {
+@@ -157,6 +157,10 @@ int gpu_init(void) {
  int gpu_render(Ge *ge, unsigned scale, GeRead read, GeWrite write, void *user, GpuJob *job, const uint32_t **pixels, uint32_t *stride) {
      void (*progress)(const char *, uint32_t, int) = job ? job->progress : NULL;
      if (progress) progress("begin", 0, 0);
@@ -25,7 +25,7 @@ index 521500a..57ce860 100644
      CALL(ge_gxm_begin(backend, scale));
      /* A job's list stops wherever the CPU wrote to memory between draws. */
      uint32_t stall = job ? job->next(job->user) : 0;
-@@ -172,6 +176,9 @@ int gpu_render(Ge *ge, unsigned scale, GeRead read, GeWrite write, void *user, G
+@@ -175,6 +179,9 @@ int gpu_render(Ge *ge, unsigned scale, GeRead read, GeWrite write, void *user, G
      step("run", rc);
      if (progress) progress("end-scene", 0, rc);
      int ended = step("end", ge_gxm_end(backend));
@@ -258,7 +258,7 @@ index 0000000..463b576
 +#define TESTED 1
 +#include "quick_f.cg"
 diff --git a/src/ge.rs b/src/ge.rs
-index f163b3b..00a45e6 100644
+index ed88adf..7f1d290 100644
 --- a/src/ge.rs
 +++ b/src/ge.rs
 @@ -50,6 +50,22 @@ pub struct Raster {
@@ -284,7 +284,7 @@ index f163b3b..00a45e6 100644
  impl Raster {
      /// Draws these texels over rows of a buffer as they are: every channel
      /// written, nothing tested or mixed.
-@@ -572,6 +588,8 @@ pub struct Ge { state: GeState, list: List, active: bool, fault: u32, stage: u32
+@@ -651,6 +667,8 @@ pub struct Ge { state: GeState, list: List, active: bool, fault: u32, stage: u32
      scratch: Scratch,
      /// Whether the last bounding box was on the screen, which a jump asks.
      on_screen: bool,
@@ -293,7 +293,7 @@ index f163b3b..00a45e6 100644
      /// States put aside (`ge_save_state`).
      saved: [GeState;SAVED] }
  
-@@ -588,7 +606,7 @@ pub extern "C" fn ge_create() -> *mut Ge {
+@@ -667,7 +685,7 @@ pub extern "C" fn ge_create() -> *mut Ge {
  }
  impl Ge {
      const fn new() -> Self {
@@ -302,15 +302,15 @@ index f163b3b..00a45e6 100644
      }
  }
  #[no_mangle]
-@@ -814,6 +832,7 @@ struct Visitor<'a> { draw: Draw, read: Read, write: Option<Write>, user: *mut c_
-     /// Whether the normals drawn now are a patch's own.
-     generated_normals: bool,
+@@ -895,6 +913,7 @@ struct Visitor<'a> { draw: Draw, read: Read, write: Option<Write>, user: *mut c_
      on_screen: bool,
+     /// The rightmost place a corner of the primitive under way was at.
+     reach: f32,
 +    quick: bool,
      /// Cached `view * projection` (invalidated on opcodes 0x3c..=0x3f).
      /// Whether any texture/CLUT/transfer register changed since last decode.
      texture_dirty: bool }
-@@ -1617,7 +1636,9 @@ impl Visitor<'_> {
+@@ -1734,7 +1753,9 @@ impl Visitor<'_> {
          let minz = ge.used(0xd6).min(65535);
          let maxz = ge.used(0xd7).min(65535);
          let depth_range = !through && (minz > 0 || maxz < 65535);
@@ -321,7 +321,7 @@ index f163b3b..00a45e6 100644
          let weight_count = if f.has_weights() { f.weight_count() as usize } else { 0 };
          let matrix = if transformed {
              let m = &ge.matrices;
-@@ -1812,6 +1833,8 @@ impl Visitor<'_> {
+@@ -1936,6 +1957,8 @@ impl Visitor<'_> {
          let texture_dirty = core::cell::Cell::new(self.texture_dirty);
          let invalidate_next = core::cell::Cell::new(None::<(u32, u32)>);
          let (vram, host, textures) = (&mut *self.vram, self.host, &mut *self.textures);
@@ -329,8 +329,8 @@ index f163b3b..00a45e6 100644
 +        let in_range = |v: &[Vertex]| !depth_range || v.iter().all(|v| v.z*DEPTHS >= minz as f32 && v.z*DEPTHS < maxz as f32 + 1.0);
          let mut submit = |v: &[Vertex], rs: &[f32], sprite: Option<([[f32;4];6],f32)>| -> Result<(), i32> {
              if let Some((lo, hi)) = invalidate_next.take() {
-                 textures.invalidate_range(lo, hi);
-@@ -1929,6 +1952,11 @@ impl Visitor<'_> {
+                 textures.settle(&host);
+@@ -2054,6 +2077,11 @@ impl Visitor<'_> {
                      ([base as f32,th as f32,((levels-1)*16) as f32,tex_filter_mip],0.0)
                  };
                  raster.pixel[30..33].copy_from_slice(&NO_EDGES);
@@ -342,10 +342,15 @@ index f163b3b..00a45e6 100644
                  if let Some((parts,gradient))=sprite {
                      let (parts,scale)=over_q(parts,through);
                      raster.pixel[1][3]=flag(&parts);
-@@ -1944,7 +1972,22 @@ impl Visitor<'_> {
-                 let need_lod = !(raster.texture_levels <= 1 && (raster.filter & 1) == ((raster.filter >> 8) & 1));
-                 let need_gradient = need_lod && level_mode == 0;
-                 let write_edges = !skip_edges && level_mode != 1 && level_mode != 3;
+@@ -2075,11 +2103,26 @@ impl Visitor<'_> {
+                 // with it. An alpha test for more than some value drops none
+                 // where the texture is opaque and the vertices are above it.
+                 let test = alpha;
+-                let passes = raster.depth_func == 1 && raster.depth_write != 0 && raster.shader == 3
++                let passes = !quick && raster.depth_func == 1 && raster.depth_write != 0 && raster.shader == 3
+                     && test[0] > 0.0 && test[1] >= 255.0 && test[2] >= 0.0 && test[3] == 255.0
+                     && frame_source.is_none() && levels == 1
+                     && textures.opaque(raster.texture, (raster.texture_width*raster.texture_height) as usize);
 -                for (ti, tri) in v.chunks_exact(3).enumerate() {
 +                let mut next = 0;
 +                while next < v.len()/3 {
@@ -366,7 +371,7 @@ index f163b3b..00a45e6 100644
                      let setup = TriSetup::of(tri);
                      let tri_r = if rs.len() >= (ti + 1) * 3 { Some([rs[ti * 3], rs[ti * 3 + 1], rs[ti * 3 + 2]]) } else { None };
                      let (mut parts,gradient)=tri_uv_planes_with_r(&setup,tri,tri_r,tw,th,through,need_gradient).unwrap_or(([[0.0;4];6],0.0));
-@@ -1994,13 +2037,20 @@ impl Visitor<'_> {
+@@ -2131,13 +2174,20 @@ impl Visitor<'_> {
              let mut rest = v;
              while !rest.is_empty() {
                  let mut n = rest.len();
@@ -388,7 +393,7 @@ index f163b3b..00a45e6 100644
                  rest = &rest[n..];
              }
              Ok(())
-@@ -3562,6 +3612,11 @@ pub unsafe extern "C" fn ge_address_translation(ge: *mut Ge, translation: u32) -
+@@ -3745,6 +3795,11 @@ pub unsafe extern "C" fn ge_address_translation(ge: *mut Ge, translation: u32) -
      ge.as_mut().map_or(-1, |ge| ge.vram.translate(translation).err().unwrap_or(0))
  }
  
@@ -400,17 +405,17 @@ index f163b3b..00a45e6 100644
  /// Copy a CPU view of synchronized VRAM through one of its mirrors.
  #[no_mangle]
  pub unsafe extern "C" fn ge_vram_read(ge: *const Ge, address: u32, dest: *mut u8, bytes: u32, read: Option<Read>, user: *mut c_void) -> i32 {
-@@ -3619,7 +3674,7 @@ pub unsafe extern "C" fn ge_run_buffers(ge: *mut Ge, stall: u32, budget: u32, re
+@@ -3802,7 +3857,7 @@ pub unsafe extern "C" fn ge_run_buffers(ge: *mut Ge, stall: u32, budget: u32, re
      if ge.textures.kept.memory == 0 { ge.textures.kept.changed(); }
      let mut memory = Memory { read, user };
      let host = Host { read, write, draw: Some(draw), buffers: buffers.as_ref().copied(), user };
--    let mut visitor = Visitor { draw, read, write, user, host, vram: &mut ge.vram, fault: 0, error: 0, stage: core::cell::Cell::new(0), textures: &mut ge.textures, kept: &mut ge.kept, carried: &mut ge.carried, scratch: &mut ge.scratch, generated_normals: false, on_screen: ge.on_screen, texture_dirty: true };
-+    let mut visitor = Visitor { draw, read, write, user, host, vram: &mut ge.vram, fault: 0, error: 0, stage: core::cell::Cell::new(0), textures: &mut ge.textures, kept: &mut ge.kept, carried: &mut ge.carried, scratch: &mut ge.scratch, generated_normals: false, on_screen: ge.on_screen, quick: ge.quick, texture_dirty: true };
+-    let mut visitor = Visitor { draw, read, write, user, host, vram: &mut ge.vram, fault: 0, error: 0, stage: core::cell::Cell::new(0), textures: &mut ge.textures, kept: &mut ge.kept, carried: &mut ge.carried, scratch: &mut ge.scratch, generated_normals: false, on_screen: ge.on_screen, reach: f32::MAX, texture_dirty: true };
++    let mut visitor = Visitor { draw, read, write, user, host, vram: &mut ge.vram, fault: 0, error: 0, stage: core::cell::Cell::new(0), textures: &mut ge.textures, kept: &mut ge.kept, carried: &mut ge.carried, scratch: &mut ge.scratch, generated_normals: false, on_screen: ge.on_screen, quick: ge.quick, reach: f32::MAX, texture_dirty: true };
      let result = ge.list.walk(&mut ge.state, &mut memory, &mut visitor, stall, budget);
-     ge.on_screen = visitor.on_screen;
-     if visitor.error != 0 { ge.active = false; ge.fault = visitor.fault; ge.stage=visitor.stage.get(); return visitor.error; }
+     // Once this returns, the game may change its memory.
+     visitor.textures.settle(&visitor.host);
 diff --git a/src/gxm.c b/src/gxm.c
-index a122865..80fbd4b 100644
+index a04c353..e7066ca 100644
 --- a/src/gxm.c
 +++ b/src/gxm.c
 @@ -11,6 +11,11 @@ enum { BATCH_MAX_TRIS = 256, INDEX_COUNT = BATCH_MAX_TRIS * 3, INDEX_BYTES = IND
@@ -616,7 +621,7 @@ index a122865..80fbd4b 100644
      return rc ? rc : quad_rows(g, 3, width, row0, row1, u, v*row0/height, v*row1/height);
  }
  /* Fast full-surface RGBA copy quad for CPU readback (`copy_out`). Uses the
-@@ -1211,6 +1260,146 @@ static int is_fast_opaque(const GeVertex *v, uint32_t count, const GeRaster *r)
+@@ -1218,6 +1267,146 @@ static int is_fast_opaque(const GeVertex *v, uint32_t count, const GeRaster *r)
      return 1;
  }
  
@@ -763,7 +768,7 @@ index a122865..80fbd4b 100644
  static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaster *r) {
      Submission *s = p;
      GeGxm *g = s->g;
-@@ -1355,7 +1544,7 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1362,7 +1551,7 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
       * invalidates a newly allocated texture or drains mid-draw. */
      unsigned fast_opaque_cached = 0;
      unsigned fast_writes_depth = 0;
@@ -772,7 +777,7 @@ index a122865..80fbd4b 100644
          && !(g->aside.valid && same_buffer(&g->aside.of, &r->target))) {
          fast_opaque_cached = is_fast_opaque(vertices, count, r) ? 2u : 1u;
      }
-@@ -1534,7 +1723,20 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1541,7 +1730,20 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
      unsigned fragment = advanced ? 4+r->frame_read : r->frame_read ? 3 : !r->color_write ? 0 : textured ? 2 : 1;
      if (planes) fragment=6;
      unsigned fast_opaque = 0;
@@ -794,7 +799,7 @@ index a122865..80fbd4b 100644
          unsigned writes_depth = (fast_opaque_cached == 2u) ? fast_writes_depth : (unsigned)slopes(vertices, count, r);
          fast_opaque = fast_opaque_cached ? (fast_opaque_cached == 2u) : is_fast_opaque(vertices, count, r);
          if (fast_opaque) {
-@@ -1641,9 +1843,10 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1651,9 +1853,10 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
          }
          if (textured && !feedback && !kept) { g->last_texture = r->texture; g->last_serial = r->texture_serial; }
          const void *texels = kept ? kept_texels : g->arena + offset;
@@ -807,7 +812,7 @@ index a122865..80fbd4b 100644
          SceGxmTexture t;
          int rc = 0;
          if (!bound) {
-@@ -1657,19 +1860,21 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1667,19 +1870,21 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
              rc = sceGxmTextureInitLinearStrided(&t,
                  (uint32_t *)drawn + (uint64_t)r->source_row*feedback*pitch + r->source_column*feedback,
                  SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, width*feedback, height*feedback, pitch*4);
@@ -832,7 +837,7 @@ index a122865..80fbd4b 100644
              }
          }
          static const float white[] = {1,1,1,1};
-@@ -1707,7 +1912,17 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1717,7 +1922,17 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
          if (!rc) g->state.wvp_set = 1;
          if (rc) return rc;
      }
@@ -851,7 +856,7 @@ index a122865..80fbd4b 100644
          unsigned factor = feedback ? feedback : 1;
          float size_w = (feedback || (textured && r->texture_levels == 1) ? r->pixel[0][0] : textured ? r->texture_width : 8) * factor;
          float size_h = (feedback || (textured && r->texture_levels == 1) ? r->pixel[0][1] : textured ? r->texture_height : 1) * factor;
-@@ -1729,12 +1944,12 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1739,12 +1954,12 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
                  u_tri[6][0] = r->pixel[27][0]; u_tri[6][1] = r->pixel[27][1]; u_tri[6][2] = r->pixel[27][2]; u_tri[6][3] = r->pixel[25][0];
                  u_tri[7][0] = r->pixel[28][0]; u_tri[7][1] = r->pixel[28][1]; u_tri[7][2] = r->pixel[28][2]; u_tri[7][3] = r->pixel[25][1];
                  u_tri[8][0] = r->pixel[25][2]; u_tri[8][1] = r->pixel[26][0]; u_tri[8][2] = r->pixel[26][1]; u_tri[8][3] = r->pixel[26][2];
@@ -866,7 +871,7 @@ index a122865..80fbd4b 100644
              }
              if (rc) return rc;
              g->state.pixels = 0;
-@@ -1750,13 +1965,14 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
+@@ -1760,13 +1975,14 @@ static int draw(void *p, const GeVertex *vertices, uint32_t count, const GeRaste
              pixel[15][3]=pixel[18][0]==0;
              pixel[0][0]=size_w;
              pixel[0][1]=size_h;
