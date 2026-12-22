@@ -1,0 +1,90 @@
+From b5544be1cd989da3f69f12c1c45f1a78149ae224 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 05:14:21 +0000
+Subject: [PATCH] Leave room for the quick programs and say when one is missing
+
+GXM's fragment memory of 64 KiB was about full with the exact programs. A quick
+program that does not fit falls back to a much longer one, so far in silence.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PY6CdfBNk2cAJL3Gn5uum2
+---
+ app/gpu.c        | 5 ++++-
+ include/ge_gxm.h | 5 +++++
+ src/gxm.c        | 7 +++++--
+ 3 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/app/gpu.c b/app/gpu.c
+index 512c678..17b6ce1 100644
+--- a/app/gpu.c
++++ b/app/gpu.c
+@@ -133,7 +133,7 @@ int gpu_init(void) {
+         if (memory_error) return memory_error;
+     }
+     SceGxmShaderPatcherParams pp = {.hostAllocCallback=patch_alloc, .hostFreeCallback=patch_free,
+-        .bufferMemSize=64*1024, .vertexUsseMemSize=64*1024, .fragmentUsseMemSize=64*1024};
++        .bufferMemSize=64*1024, .vertexUsseMemSize=64*1024, .fragmentUsseMemSize=256*1024};
+     pp.bufferMem = alloc("ge-patch", pp.bufferMemSize, 0, NULL);
+     pp.vertexUsseMem = alloc("ge-vusse", pp.vertexUsseMemSize, 1, &pp.vertexUsseOffset);
+     pp.fragmentUsseMem = alloc("ge-fusse", pp.fragmentUsseMemSize, 2, &pp.fragmentUsseOffset);
+@@ -175,6 +175,9 @@ int gpu_render(Ge *ge, unsigned scale, GeRead read, GeWrite write, void *user, G
+     step("run", rc);
+     if (progress) progress("end-scene", 0, rc);
+     int ended = step("end", ge_gxm_end(backend));
++#ifdef GE_QUICK
++    if (!ended) ended = step("quick program", ge_gxm_quick_error(backend));
++#endif
+     if (!rc) rc = ended;
+     if (!rc && !job) rc = step("read back", ge_gxm_pixels(backend, 480*scale, 272*scale, pixels, stride));
+     return rc;
+diff --git a/include/ge_gxm.h b/include/ge_gxm.h
+index f34a8cd..416a8d1 100644
+--- a/include/ge_gxm.h
++++ b/include/ge_gxm.h
+@@ -59,6 +59,11 @@ void ge_gxm_forget(GeGxm *);
+  * resolution; pass the same to ge_quick. Draws that need more of the GE than
+  * GXM has get a longer program. Not while a scene is open. */
+ void ge_gxm_set_quick(GeGxm *, int quick);
++/* What GXM last said to a quick program it could not make, or 0. Its draws take
++ * the longer program instead, which costs several times the GPU's time. All of
++ * the renderer's programs need more than 64 KiB of the shader patcher's
++ * fragment memory: give it 256. */
++int ge_gxm_quick_error(const GeGxm *);
+ /* Directs GPU completion notifications to a caller-owned word in GXM's
+  * notification region (must be initialized to 0 before first use). */
+ void ge_gxm_set_notification(GeGxm *, volatile uint32_t *slot);
+diff --git a/src/gxm.c b/src/gxm.c
+index db83bf7..839e829 100644
+--- a/src/gxm.c
++++ b/src/gxm.c
+@@ -55,6 +55,7 @@ struct GeGxm {
+     int quick;
+     uint32_t quick_keys[QUICK_COUNT];
+     unsigned quick_count;
++    int quick_error;
+     int16_t quick_slots[4][QUICK_UNIFORMS];
+     /* Where each uniform lies in its program's buffer, in floats, or -1. The
+      * first index: general and fixed LOD programs, with and without depth, then
+@@ -642,6 +643,7 @@ static int end(GeGxm *g) {
+ }
+ 
+ void ge_gxm_set_quick(GeGxm *g, int quick) { if (g && !g->open) g->quick = quick != 0; }
++int ge_gxm_quick_error(const GeGxm *g) { return g ? g->quick_error : -1; }
+ void ge_gxm_set_notification(GeGxm *g, volatile uint32_t *slot) {
+     if (!g || !slot) return;
+     end(g);
+@@ -1220,8 +1222,9 @@ static unsigned quick_program(GeGxm *g, const Quick *q) {
+     for (unsigned i = 0; i < g->quick_count; ++i) if (g->quick_keys[i] == key) return g->fs[QUICK + i] ? QUICK + i : 0;
+     if (g->quick_count == QUICK_COUNT) return 0;
+     unsigned at = g->quick_count;
+-    if (sceGxmShaderPatcherCreateFragmentProgram(g->patch, g->ids[QUICK_IDS + q->program], SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+-            SCE_GXM_MULTISAMPLE_NONE, b, (const SceGxmProgram *)pixel_v, &g->fs[QUICK + at])) g->fs[QUICK + at] = NULL;
++    int rc = sceGxmShaderPatcherCreateFragmentProgram(g->patch, g->ids[QUICK_IDS + q->program], SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
++        SCE_GXM_MULTISAMPLE_NONE, b, (const SceGxmProgram *)pixel_v, &g->fs[QUICK + at]);
++    if (rc) { g->fs[QUICK + at] = NULL; g->quick_error = rc; }
+     /* One that cannot be made is not tried again. */
+     g->quick_keys[at] = key;
+     ++g->quick_count;
+-- 
+2.43.0
+
